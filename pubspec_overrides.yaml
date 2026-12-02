@@ -6,7 +6,17 @@
 dependency_overrides:
   gg_lang:
     path: ../gg_lang
+  gg_merge:
+    path: ../gg_merge
+  gg_one_commit:
+    path: ../gg_one_commit
   gg_one_core:
     path: ../gg_one_core
+  gg_one_merge:
+    path: ../gg_one_merge
   gg_publish:
     path: ../gg_publish
+  gg_test:
+    path: ../gg_test
+  gg_version:
+    path: ../gg_version
