@@ -42,6 +42,10 @@ const String waitUntilPublishedOption = 'waitUntilPublished';
 /// Runs [body] as soon as it is its turn and completes when [body] did.
 typedef RunExclusively = Future<void> Function(Future<void> Function() body);
 
+/// The [RunExclusively] of a caller that schedules nothing: [body] runs
+/// right away.
+Future<void> _runNow(Future<void> Function() body) => body();
+
 /// The option of `exec` that holds a [RunExclusively] for the upload to the
 /// registries. Without it the upload starts right away.
 ///
@@ -847,16 +851,13 @@ class DoPublish extends DirCommand<void> {
             ggLog: ggLog,
           );
 
-          // npm would run the package's publish scripts — the build, the
-          // tests in its prebuild — inside the upload, while it holds the
-          // terminal. Run here, they wait only for a free check slot, see
-          // [runChecksOption], and the tests run only where the checks have
-          // not passed for this state.
+          // The npm publish scripts run here, in a check slot, instead of
+          // inside the upload — see [NpmPrepublish].
           final ignoreNpmScripts =
               open.contains(PublishTarget.npm) &&
               _npmPrepublish.appliesTo(directory);
           if (ignoreNpmScripts) {
-            final check = runChecks ?? (body) => body();
+            final check = runChecks ?? _runNow;
             await check(
               () => _npmPrepublish.run(directory: directory, ggLog: ggLog),
             );
@@ -864,7 +865,7 @@ class DoPublish extends DirCommand<void> {
 
           // The caller may make the upload wait for its turn, see
           // [uploadExclusivelyOption].
-          final upload = uploadExclusively ?? (body) => body();
+          final upload = uploadExclusively ?? _runNow;
           await upload(
             () => _publishToPubDevIfNeeded(
               directory: directory,

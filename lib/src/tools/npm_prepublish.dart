@@ -26,17 +26,26 @@ import 'package:mocktail/mocktail.dart' as mocktail;
 class NpmPrepublish {
   /// Constructor. [canCommit] answers whether the checks passed for the
   /// current state, [tests] and [build] are the checks that run the tests
-  /// and the build.
+  /// and the build — by default all of one [Checks].
   NpmPrepublish({
     required GgLog ggLog,
     CanCommit? canCommit,
     DirCommand<void>? tests,
     Build? build,
     RepoLock? repoLock,
-  }) : _canCommit = canCommit ?? CanCommit(ggLog: ggLog),
-       _tests = tests ?? Checks(ggLog: ggLog).tests,
-       _build = build ?? Build(ggLog: ggLog),
-       _repoLock = repoLock ?? RepoLock();
+  }) : this._(Checks(ggLog: ggLog), ggLog, canCommit, tests, build, repoLock);
+
+  NpmPrepublish._(
+    Checks checks,
+    GgLog ggLog,
+    CanCommit? canCommit,
+    DirCommand<void>? tests,
+    Build? build,
+    RepoLock? repoLock,
+  ) : _canCommit = canCommit ?? CanCommit(ggLog: ggLog, checks: checks),
+      _tests = tests ?? checks.tests,
+      _build = build ?? checks.build,
+      _repoLock = repoLock ?? RepoLock();
 
   // ...........................................................................
   /// Whether [run] can stand in for the publish scripts of the package in
@@ -61,7 +70,7 @@ class NpmPrepublish {
         directory: directory,
         ggLog: ggLog,
         body: (_) async {
-          if (hasNpmScript(directory, 'prebuild')) {
+          if (hasNpmScript(directory, buildPreScript)) {
             if (await _canCommit.passedForCurrentState(
               directory: directory,
               ggLog: ggLog,

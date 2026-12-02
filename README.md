@@ -28,6 +28,11 @@ npm and yarn as package managers: only pnpm leaves out just the hooks of
 `build` — `npm run build --ignore-scripts` also drops those of every
 `npm run` inside the build.
 
+Leaving only the test `prebuild` out of the upload's own lifecycle would
+need no `--ignore-scripts`, but the build would then still run while the
+upload holds the terminal; run beforehand, it shares the check slots with
+the other packages of a multi-repo publish.
+
 ## Publishing several repositories at once
 
 One `DoPublish` may publish several repositories at the same time. Three

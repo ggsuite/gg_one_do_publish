@@ -68,6 +68,7 @@ void main() {
   void writePackage({
     bool prebuild = true,
     String lockFile = 'pnpm-lock.yaml',
+    Map<String, String> more = const {},
   }) {
     File(join(tmp.path, 'package.json')).writeAsStringSync(
       jsonEncode({
@@ -78,6 +79,7 @@ void main() {
           'build': 'vite build',
           if (prebuild) 'prebuild': 'pnpm test',
           'prepublishOnly': 'pnpm build',
+          ...more,
         },
       }),
     );
@@ -103,11 +105,7 @@ void main() {
       });
 
       test('is false when the scripts do more', () {
-        File(join(tmp.path, 'package.json')).writeAsStringSync(
-          '{"scripts": {"build": "vite build", "prepack": "node x.js", '
-          '"prepublishOnly": "pnpm build"}}',
-        );
-        File(join(tmp.path, 'pnpm-lock.yaml')).writeAsStringSync('');
+        writePackage(more: {'prepack': 'node x.js'});
         expect(prepublish.appliesTo(tmp), isFalse);
       });
 
