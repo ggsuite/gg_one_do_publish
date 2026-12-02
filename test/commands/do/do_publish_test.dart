@@ -69,6 +69,9 @@ void main() {
   // The dependency upgrade shells out to »dart pub upgrade« — mocked away
   // everywhere, its own behavior is covered in gg_one_commit.
   late MockDoUpgradeDeps upgradeDeps;
+  // Leaves the npm publish scripts to npm unless a test says otherwise; its
+  // own behavior is covered in npm_prepublish_test.dart.
+  late MockNpmPrepublish npmPrepublish;
 
   Future<String?> defaultEditMessage(String initialMessage) async {
     return initialMessage;
@@ -138,6 +141,7 @@ void main() {
           askBeforePublishing: askBeforePublishing,
           targets: any(named: 'targets'),
           onPublished: any(named: 'onPublished'),
+          ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
         ),
       ).thenAnswer((_) async {
         if (!success) {
@@ -489,6 +493,8 @@ void main() {
     waitUntilPublished = MockWaitUntilPublished();
     upgradeDeps = MockDoUpgradeDeps();
     upgradeDeps.mockExec(result: null);
+    npmPrepublish = MockNpmPrepublish();
+    when(() => npmPrepublish.appliesTo(any())).thenReturn(false);
     when(
       () => waitUntilPublished.get(
         directory: any(named: 'directory'),
@@ -531,6 +537,7 @@ void main() {
     doPublish = DoPublish(
       upgradeDeps: upgradeDeps,
       waitUntilPublished: waitUntilPublished,
+      npmPrepublish: npmPrepublish,
       ggLog: ggLog,
       publish: publish,
       prepareNextVersion: PrepareNextVersion(
@@ -802,6 +809,7 @@ void main() {
                 askBeforePublishing: false,
                 targets: any(named: 'targets'),
                 onPublished: any(named: 'onPublished'),
+                ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
               ),
             ).thenAnswer((_) async {
               await File(join(d.path, 'pubspec.lock'))
@@ -1148,6 +1156,7 @@ void main() {
                   askBeforePublishing: any(named: 'askBeforePublishing'),
                   targets: any(named: 'targets'),
                   onPublished: any(named: 'onPublished'),
+                  ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
                 ),
               );
             });
@@ -2178,62 +2187,147 @@ void main() {
     });
 
     group('on a TypeScript project', () {
+      // Turns the Dart repo into a TypeScript one: drops pubspec.yaml and
+      // CHANGELOG.md, adds a versioned package.json and a tsconfig.json, and
+      // stubs the git calls of the TypeScript release.
+      Future<void> makeTypeScriptRepo() async {
+        await File(join(d.path, 'pubspec.yaml')).delete();
+        final changelog = File(join(d.path, 'CHANGELOG.md'));
+        if (changelog.existsSync()) {
+          await changelog.delete();
+        }
+        await addAndCommitSampleFile(
+          d,
+          fileName: 'package.json',
+          content: '{"name": "x", "version": "1.2.3"}',
+        );
+        await addAndCommitSampleFile(
+          d,
+          fileName: 'tsconfig.json',
+          content: '{}',
+        );
+
+        // Recompute the success state for the new TypeScript working tree.
+        await makeLastStateSuccessful();
+
+        // The TS lock file (package-lock.json) is unchanged.
+        when(
+          () => processWrapper.run('git', [
+            'status',
+            '--porcelain',
+            'package-lock.json',
+          ], workingDirectory: d.path),
+        ).thenAnswer((_) async => ProcessResult(0, 0, '', ''));
+
+        // The TS version tag is added via the (mocked) process wrapper.
+        when(
+          () => processWrapper.run('git', [
+            'tag',
+            '--points-at',
+            'HEAD',
+          ], workingDirectory: d.path),
+        ).thenAnswer((_) async => ProcessResult(0, 0, '', ''));
+        when(
+          () => processWrapper.run('git', [
+            'tag',
+            '-a',
+            '1.2.4',
+            '-m',
+            'Version 1.2.4',
+          ], workingDirectory: d.path),
+        ).thenAnswer((_) async => ProcessResult(0, 0, '', ''));
+
+        mockPublishIsSuccessful(success: true, askBeforePublishing: false);
+        publishedVersionValue = Version(1, 2, 3);
+        mockPublishedVersion();
+
+        messages.clear();
+      }
+
+      group('runs the npm publish scripts itself', () {
+        // The upload was told whether to leave the scripts out.
+        void expectUploadIgnoresScripts(bool ignoreNpmScripts) => verify(
+          () => publish.exec(
+            directory: dMock(),
+            ggLog: ggLog,
+            askBeforePublishing: any(named: 'askBeforePublishing'),
+            targets: any(named: 'targets'),
+            onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: ignoreNpmScripts,
+          ),
+        ).called(1);
+
+        setUp(() async {
+          await makeTypeScriptRepo();
+          when(() => npmPrepublish.appliesTo(any())).thenReturn(true);
+          when(
+            () => npmPrepublish.run(
+              directory: any(named: 'directory'),
+              ggLog: any(named: 'ggLog'),
+            ),
+          ).thenAnswer((_) async => ggLog('prepublished'));
+        });
+
+        test('in a check slot, before the upload', () async {
+          final turns = <String>[];
+          await doPublish.exec(
+            directory: d,
+            ggLog: ggLog,
+            askBeforePublishing: false,
+            deleteFeatureBranch: false,
+            options: {
+              runChecksOption: (Future<void> Function() check) async {
+                turns.add('check');
+                await check();
+              },
+            },
+          );
+
+          expect(turns, ['check']);
+          final allMessages = messages.join('\n');
+          expect(
+            allMessages.indexOf('prepublished'),
+            lessThan(allMessages.indexOf('Publishing was successful.')),
+          );
+          expectUploadIgnoresScripts(true);
+        });
+
+        test('right away without a check slot', () async {
+          await doPublish.exec(
+            directory: d,
+            ggLog: ggLog,
+            askBeforePublishing: false,
+            deleteFeatureBranch: false,
+          );
+
+          expect(messages, contains('prepublished'));
+          expectUploadIgnoresScripts(true);
+        });
+
+        test('unless the scripts do more than build and test', () async {
+          when(() => npmPrepublish.appliesTo(any())).thenReturn(false);
+
+          await doPublish.exec(
+            directory: d,
+            ggLog: ggLog,
+            askBeforePublishing: false,
+            deleteFeatureBranch: false,
+          );
+
+          verifyNever(
+            () => npmPrepublish.run(
+              directory: any(named: 'directory'),
+              ggLog: any(named: 'ggLog'),
+            ),
+          );
+          expectUploadIgnoresScripts(false);
+        });
+      });
+
       test(
         'tags HEAD via AddTypeScriptVersionTag instead of the CHANGELOG flow',
         () async {
-          // Turn the Dart repo into a TypeScript one: drop pubspec.yaml and
-          // CHANGELOG.md, add a versioned package.json and a tsconfig.json.
-          await File(join(d.path, 'pubspec.yaml')).delete();
-          final changelog = File(join(d.path, 'CHANGELOG.md'));
-          if (changelog.existsSync()) {
-            await changelog.delete();
-          }
-          await addAndCommitSampleFile(
-            d,
-            fileName: 'package.json',
-            content: '{"name": "x", "version": "1.2.3"}',
-          );
-          await addAndCommitSampleFile(
-            d,
-            fileName: 'tsconfig.json',
-            content: '{}',
-          );
-
-          // Recompute the success state for the new TypeScript working tree.
-          await makeLastStateSuccessful();
-
-          // The TS lock file (package-lock.json) is unchanged.
-          when(
-            () => processWrapper.run('git', [
-              'status',
-              '--porcelain',
-              'package-lock.json',
-            ], workingDirectory: d.path),
-          ).thenAnswer((_) async => ProcessResult(0, 0, '', ''));
-
-          // The TS version tag is added via the (mocked) process wrapper.
-          when(
-            () => processWrapper.run('git', [
-              'tag',
-              '--points-at',
-              'HEAD',
-            ], workingDirectory: d.path),
-          ).thenAnswer((_) async => ProcessResult(0, 0, '', ''));
-          when(
-            () => processWrapper.run('git', [
-              'tag',
-              '-a',
-              '1.2.4',
-              '-m',
-              'Version 1.2.4',
-            ], workingDirectory: d.path),
-          ).thenAnswer((_) async => ProcessResult(0, 0, '', ''));
-
-          mockPublishIsSuccessful(success: true, askBeforePublishing: false);
-          publishedVersionValue = Version(1, 2, 3);
-          mockPublishedVersion();
-
-          messages.clear();
+          await makeTypeScriptRepo();
 
           await doPublish.exec(
             directory: d,
@@ -2740,6 +2834,7 @@ void main() {
             askBeforePublishing: false,
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         ).thenAnswer((_) async {
           markerPresentAtUpload = marker.existsSync();
@@ -2893,6 +2988,7 @@ void main() {
             askBeforePublishing: false,
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         ).thenAnswer((_) async {
           final branch = await Process.run('git', [
@@ -3035,6 +3131,7 @@ void main() {
             askBeforePublishing: any<bool>(named: 'askBeforePublishing'),
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         );
       });
@@ -3156,6 +3253,7 @@ void main() {
             askBeforePublishing: any<bool>(named: 'askBeforePublishing'),
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         );
       });
@@ -3405,6 +3503,7 @@ void main() {
               askBeforePublishing: false,
               targets: any(named: 'targets'),
               onPublished: any(named: 'onPublished'),
+              ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
             ),
           ).called(1);
           // The runtime file is removed after the successful publish.
@@ -3590,6 +3689,7 @@ void main() {
             askBeforePublishing: any<bool>(named: 'askBeforePublishing'),
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         );
         // The default branch was checked out exactly once — for the tag
@@ -3654,6 +3754,7 @@ void main() {
               askBeforePublishing: any<bool>(named: 'askBeforePublishing'),
               targets: any(named: 'targets'),
               onPublished: any(named: 'onPublished'),
+              ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
             ),
           );
           // Explicit parameters win over the runtime file values.
@@ -4395,6 +4496,7 @@ void main() {
             askBeforePublishing: any(named: 'askBeforePublishing'),
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         );
       });
@@ -4546,6 +4648,7 @@ void main() {
             askBeforePublishing: any(named: 'askBeforePublishing'),
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         );
         verifyNever(
@@ -5179,6 +5282,7 @@ void main() {
             askBeforePublishing: false,
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         ).thenAnswer((invocation) async {
           final targets =
@@ -5243,6 +5347,7 @@ void main() {
             askBeforePublishing: false,
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         ).thenAnswer((invocation) async {
           requested = invocation.namedArguments[#targets] as Set<PublishTarget>;
@@ -5304,6 +5409,7 @@ void main() {
             askBeforePublishing: any<bool>(named: 'askBeforePublishing'),
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         );
       });
@@ -5418,6 +5524,7 @@ void main() {
             askBeforePublishing: any<bool>(named: 'askBeforePublishing'),
             targets: any(named: 'targets'),
             onPublished: any(named: 'onPublished'),
+            ignoreNpmScripts: any(named: 'ignoreNpmScripts'),
           ),
         );
       });

@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.14.0 - 2026-12-02
 
 ### Changed
 
 - Upgrade the SDK, the dependencies and the DNA
 - Upgrade the SDK and the DNA and run migrate_doc_structure.dart
+- Run the tests and the build before an npm upload and upload with --ignore-scripts
 
 ## 2.13.0 - 2026-11-15
 
