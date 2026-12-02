@@ -3205,6 +3205,480 @@ void main() {
       });
     });
 
+    group('commits added after the release merge', () {
+      // A fix committed after the failed upload, the way »gg do commit«
+      // leaves it: committed, with a matching »doCommit« state.
+      Future<void> commitFix({
+        String file = 'fix.txt',
+        String content = 'fix',
+      }) async {
+        await File(join(d.path, file)).writeAsString(content);
+        await gitOrThrow(d, ['add', file]);
+        await gitOrThrow(d, ['commit', '-m', 'Fix the failed upload']);
+        await GgState(ggLog: ggLog)
+            .writeSuccess(directory: d, key: GgState.doCommitKey);
+      }
+
+      // The stdout of git in [dir], or null when git fails.
+      Future<String?> gitOut(Directory dir, List<String> args) async {
+        final result = await Process.run(
+          'git',
+          args,
+          workingDirectory: dir.path,
+        );
+        return result.exitCode == 0 ? (result.stdout as String).trim() : null;
+      }
+
+      DoPublish makeGuardedPublish({
+        MergeFlow? mergeFlow,
+        ReleaseMergeGuard? releaseMergeGuard,
+        AddVersionTag? addVersionTag,
+      }) => DoPublish(
+        upgradeDeps: upgradeDeps,
+        waitUntilPublished: waitUntilPublished,
+        ggLog: ggLog,
+        publish: publish,
+        prepareNextVersion: PrepareNextVersion(
+          ggLog: ggLog,
+          publishedVersion: publishedVersion,
+        ),
+        canPublish: canPublish,
+        configurePublish: makeConfigurePublish(),
+        publishedVersion: publishedVersion,
+        processWrapper: processWrapper,
+        localBranch: localBranch,
+        confirmDeleteFeatureBranch: defaultConfirmDeleteFeatureBranch,
+        mergeFlow: mergeFlow ?? noPubGetMergeFlow(),
+        releaseMergeGuard: releaseMergeGuard,
+        addVersionTag: addVersionTag,
+      );
+
+      // Runs a publish that merges, but whose upload fails.
+      Future<void> failUpload(DoPublish doPublish, {bool? mergeOnly}) async {
+        mockPublishIsSuccessful(success: false, askBeforePublishing: false);
+        await expectLater(
+          () => doPublish.exec(
+            directory: d,
+            ggLog: ggLog,
+            askBeforePublishing: false,
+            deleteFeatureBranch: false,
+            mergeOnly: mergeOnly,
+          ),
+          throwsA(isA<Exception>()),
+        );
+        expect(PublishState.tryLoad(d)!.isStepDone('merge'), isTrue);
+        mockPublishIsSuccessful(success: true, askBeforePublishing: false);
+        messages.clear();
+      }
+
+      Future<void> resume(DoPublish doPublish, {bool? mergeOnly}) =>
+          doPublish.exec(
+            directory: d,
+            ggLog: ggLog,
+            askBeforePublishing: false,
+            deleteFeatureBranch: false,
+            mergeOnly: mergeOnly,
+            resume: true,
+          );
+
+      // Pushes a commit somebody else added to origin's main.
+      Future<void> pushForeignCommit() async {
+        await gitOrThrow(d, ['fetch', 'origin', 'main']);
+        await gitOrThrow(d, ['checkout', '-b', 'foreign', 'origin/main']);
+        await addAndCommitSampleFile(d, fileName: 'foreign.txt');
+        await gitOrThrow(d, ['push', 'origin', 'foreign:main']);
+        await gitOrThrow(d, ['checkout', 'feat_abc']);
+      }
+
+      // The real pull-request flow; the provider squash-merges the pull
+      // request into origin's main, [foreign] pushes a commit after it.
+      MergeFlow pullRequestFlow({
+        required List<String> pullRequests,
+        bool foreign = false,
+      }) {
+        final doMerge = gg_merge.MockDoMerge();
+        when(
+          () => doMerge.get(
+            directory: any(named: 'directory'),
+            ggLog: any(named: 'ggLog'),
+            automerge: any(named: 'automerge'),
+            local: any(named: 'local'),
+            verbose: any(named: 'verbose'),
+            deleteSourceBranch: any(named: 'deleteSourceBranch'),
+            message: any(named: 'message'),
+          ),
+        ).thenAnswer((invocation) async {
+          final message = invocation.namedArguments[#message] as String;
+          pullRequests.add(message);
+          await gitOrThrow(d, ['fetch', 'origin', 'main']);
+          final squash = await gitOut(d, [
+            'commit-tree',
+            (await gitOut(d, ['rev-parse', 'HEAD^{tree}']))!,
+            '-p',
+            'origin/main',
+            '-m',
+            message,
+          ]);
+          await gitOrThrow(d, ['push', 'origin', '$squash:refs/heads/main']);
+          if (foreign) {
+            await pushForeignCommit();
+          }
+          return true;
+        });
+        final waitForMerge = gg_merge.MockWaitForMerge();
+        when(
+          () => waitForMerge.get(
+            directory: any(named: 'directory'),
+            ggLog: any(named: 'ggLog'),
+            branch: any(named: 'branch'),
+            autoMerge: any(named: 'autoMerge'),
+          ),
+        ).thenAnswer((_) async => true);
+        when(
+          () => processWrapper.run(
+            'git',
+            ['config', '--get', 'remote.origin.url'],
+            runInShell: true,
+            workingDirectory: d.path,
+          ),
+        ).thenAnswer(
+          (_) async => ProcessResult(
+            0,
+            0,
+            'https://dev.azure.com/org/proj/_git/repo',
+            '',
+          ),
+        );
+        return MergeFlow(
+          ggLog: ggLog,
+          doMerge: doMerge,
+          waitForMerge: waitForMerge,
+        );
+      }
+
+      test('merges a fix committed after the failed upload into main '
+          'before uploading and tagging it', () async {
+        final guarded = makeGuardedPublish();
+        await failUpload(guarded);
+        await commitFix();
+
+        await resume(guarded);
+
+        expect(
+          messages.join('\n'),
+          contains('feat_abc has commits that are not on main yet.'),
+        );
+        // Origin's main and the release tag carry what was uploaded.
+        expect(await gitOut(dRemote, ['show', 'main:fix.txt']), 'fix');
+        expect(await gitOut(dRemote, ['show', '1.2.4:fix.txt']), 'fix');
+        expect(
+          await gitOut(dRemote, ['log', '-1', '--format=%s', 'main']),
+          'Ticket merge message (commits after the release merge)',
+        );
+        expect(DoConfigurePublish.stateFileFor(d).existsSync(), isFalse);
+        // The remembered merge head is gone with the run.
+        expect(
+          await gitOut(d, [
+            'rev-parse',
+            '--verify',
+            '--quiet',
+            ReleaseMergeGuard.mergedHeadRef('feat_abc'),
+          ]),
+          isNull,
+        );
+      });
+
+      test('moves the unreleased changelog entries of the fix into the '
+          'released version', () async {
+        final guarded = makeGuardedPublish();
+        await failUpload(guarded);
+        // »gg do commit« notes the fix under »## Unreleased«.
+        final changelog = File(join(d.path, 'CHANGELOG.md'));
+        changelog.writeAsStringSync(
+          changelog.readAsStringSync().replaceFirst(
+            '# Changelog\n',
+            '# Changelog\n\n## Unreleased\n\n### Fixed\n\n- Fix the upload\n',
+          ),
+        );
+        await commitFix(
+          file: 'CHANGELOG.md',
+          content: changelog.readAsStringSync(),
+        );
+
+        await resume(guarded);
+
+        expect(
+          messages.join('\n'),
+          contains(
+            'Moved the »## Unreleased« entries of CHANGELOG.md into '
+            '»## 1.2.4«.',
+          ),
+        );
+        final released = (await gitOut(dRemote, [
+          'show',
+          '1.2.4:CHANGELOG.md',
+        ]))!;
+        expect(released, isNot(contains('## Unreleased')));
+        expect(
+          released.indexOf('- Fix the upload'),
+          greaterThan(released.indexOf('## 1.2.4')),
+        );
+        expect(
+          released.indexOf('- Fix the upload'),
+          lessThan(released.indexOf('## 1.2.3')),
+        );
+        // The tag step accepted the changelog.
+        expect(messages.join('\n'), contains('Tag 1.2.4 added.'));
+      });
+
+      test('changes nothing when no commit was added', () async {
+        final guarded = makeGuardedPublish();
+        await failUpload(guarded);
+        final mainAfterMerge = await gitOut(dRemote, ['rev-parse', 'main']);
+
+        await resume(guarded);
+
+        expect(messages.join('\n'), isNot(contains('not on main yet')));
+        expect(await gitOut(dRemote, ['rev-parse', 'main']), mainAfterMerge);
+        expect(
+          await gitOut(dRemote, ['rev-parse', '1.2.4^{commit}']),
+          mainAfterMerge,
+        );
+      });
+
+      test('ignores a commit that changes a lock file only', () async {
+        final guarded = makeGuardedPublish();
+        await failUpload(guarded);
+        final mainAfterMerge = await gitOut(dRemote, ['rev-parse', 'main']);
+        await commitFix(file: 'pubspec.lock', content: 'packages: {}\n');
+
+        await resume(guarded);
+
+        expect(messages.join('\n'), isNot(contains('not on main yet')));
+        expect(await gitOut(dRemote, ['rev-parse', 'main']), mainAfterMerge);
+      });
+
+      test('stops when main changed after the release merge', () async {
+        final guarded = makeGuardedPublish();
+        await failUpload(guarded);
+        await pushForeignCommit();
+        await commitFix();
+        clearInteractions(publish);
+
+        // The multi flow resumes through »resume«.
+        await expectLater(
+          () => resume(guarded),
+          throwsA(
+            isA<Exception>().having(
+              (e) => rmControls(e.toString()),
+              'message',
+              contains('then run "gg multi do publish --continue"'),
+            ),
+          ),
+        );
+
+        final runner = CommandRunner<void>('gg', 'gg')..addCommand(guarded);
+        await expectLater(
+          () => runner.run(['publish', '-i', d.path, '--continue']),
+          throwsA(
+            isA<Exception>().having(
+              (e) => rmControls(e.toString()),
+              'message',
+              contains(
+                'main changed after the release merge of feat_abc. Merge '
+                'origin/main into feat_abc (expect conflicts in the version '
+                'and CHANGELOG.md; the commits of others then become part of '
+                'this release), commit it with "gg do commit", then run '
+                '"gg do publish --continue".',
+              ),
+            ),
+          ),
+        );
+
+        // Nothing was uploaded, and the merge stays recorded.
+        verifyNever(
+          () => publish.exec(
+            directory: any<Directory>(named: 'directory'),
+            ggLog: any<GgLog>(named: 'ggLog'),
+            askBeforePublishing: any<bool>(named: 'askBeforePublishing'),
+            targets: any(named: 'targets'),
+            onPublished: any(named: 'onPublished'),
+          ),
+        );
+        expect(PublishState.tryLoad(d)!.isStepDone('merge'), isTrue);
+      });
+
+      test('merges the fix through a second pull request', () async {
+        final pullRequests = <String>[];
+        final guarded = makeGuardedPublish(
+          mergeFlow: pullRequestFlow(pullRequests: pullRequests),
+        );
+        await failUpload(guarded);
+        await commitFix();
+
+        await resume(guarded);
+
+        expect(pullRequests, [
+          'Ticket merge message',
+          'Ticket merge message (commits after the release merge)',
+        ]);
+        expect(await gitOut(dRemote, ['show', 'main:fix.txt']), 'fix');
+        expect(await gitOut(dRemote, ['show', '1.2.4:fix.txt']), 'fix');
+        // The first squash merge was recorded on the feature branch, so the
+        // second pull request carried the fix only.
+        expect(
+          await gitOut(d, ['log', '--format=%s', 'feat_abc']),
+          contains('#gg: Record the release merge of main'),
+        );
+        // The provider merged; main was never pushed directly.
+        verifyNever(
+          () => processWrapper.run('git', [
+            'push',
+            'origin',
+            'main',
+          ], workingDirectory: d.path),
+        );
+      });
+
+      test('ignores commits others added to main while the pull request '
+          'was waited for', () async {
+        final pullRequests = <String>[];
+        final guarded = makeGuardedPublish(
+          mergeFlow: pullRequestFlow(pullRequests: pullRequests, foreign: true),
+        );
+        await failUpload(guarded);
+
+        await resume(guarded);
+
+        expect(pullRequests, hasLength(1));
+        expect(messages.join('\n'), isNot(contains('not on main yet')));
+      });
+
+      test('pushes the local merge first when its push had failed — also '
+          'in a merge-only run', () async {
+        // The local flow pushes main only after the merge step.
+        when(
+          () => processWrapper.run('git', [
+            'push',
+            'origin',
+            'main',
+          ], workingDirectory: d.path),
+        ).thenAnswer((_) async => ProcessResult(0, 1, '', 'rejected'));
+        final guarded = makeGuardedPublish();
+        await failUpload(guarded, mergeOnly: true);
+        final mainBefore = await gitOut(dRemote, ['rev-parse', 'main']);
+        await commitFix();
+        stubProcessWrapper(defaultBranches: const ['main', 'master']);
+
+        await resume(guarded, mergeOnly: true);
+
+        expect(messages.join('\n'), contains('not on main yet'));
+        expect(await gitOut(dRemote, ['show', 'main:fix.txt']), 'fix');
+        expect(
+          await gitOut(dRemote, ['show', 'main:pubspec.yaml']),
+          contains('version: 1.2.3'),
+        );
+        // The release merge and the merge of the fix.
+        expect(
+          await gitOut(dRemote, ['rev-list', '--count', '$mainBefore..main']),
+          '2',
+        );
+      });
+
+      test('works on the feature branch when the tag step left HEAD on '
+          'main', () async {
+        // A package without a registry: only the tag follows the merge.
+        await addAndCommitVersions(
+          d,
+          pubspec: '1.0.1',
+          changeLog: 'Unreleased',
+          gitHead: '1.0.1',
+          appendToPubspec: '\npublish_to: none',
+        );
+        await makeLastStateSuccessful();
+        final realTag = AddVersionTag(ggLog: ggLog);
+        var tagCalls = 0;
+        final tag = _MockAddVersionTag();
+        when(
+          () => tag.exec(
+            directory: any<Directory>(named: 'directory'),
+            ggLog: any<GgLog>(named: 'ggLog'),
+          ),
+        ).thenAnswer((invocation) async {
+          if (tagCalls++ == 0) {
+            throw Exception('Tagging failed');
+          }
+          await realTag.exec(
+            directory: invocation.namedArguments[#directory] as Directory,
+            ggLog: invocation.namedArguments[#ggLog] as GgLog,
+          );
+        });
+        final guarded = makeGuardedPublish(addVersionTag: tag);
+        await expectLater(
+          () => guarded.exec(
+            directory: d,
+            ggLog: ggLog,
+            deleteFeatureBranch: false,
+          ),
+          throwsA(isA<Exception>()),
+        );
+        expect(await gitOut(d, ['rev-parse', '--abbrev-ref', 'HEAD']), 'main');
+
+        // The fix goes onto the feature branch; HEAD is back on main.
+        await gitOrThrow(d, ['checkout', 'feat_abc']);
+        await commitFix();
+        await gitOrThrow(d, ['checkout', 'main']);
+
+        await resume(guarded);
+
+        expect(await gitOut(dRemote, ['show', 'main:fix.txt']), 'fix');
+        expect(await gitOut(dRemote, ['show', '1.2.4:fix.txt']), 'fix');
+        expect(
+          await gitOut(d, ['rev-parse', '--abbrev-ref', 'HEAD']),
+          'feat_abc',
+        );
+      });
+
+      test('is not consulted once every registry has the upload', () async {
+        // After the uploads gg's own lock-file commits may follow.
+        final guard = MockReleaseMergeGuard();
+        when(
+          () => guard.recordMergedHead(
+            directory: any(named: 'directory'),
+            featureBranch: any(named: 'featureBranch'),
+          ),
+        ).thenAnswer((_) async {});
+        when(
+          () => guard.forgetMergedHead(
+            directory: any(named: 'directory'),
+            featureBranch: any(named: 'featureBranch'),
+          ),
+        ).thenAnswer((_) async {});
+        final guarded = makeGuardedPublish(releaseMergeGuard: guard);
+        await failUpload(guarded);
+        final state = PublishState.tryLoad(d)!;
+        await state
+            .withStepDone('publish_registry_pub_dev')
+            .save(file: DoConfigurePublish.stateFileFor(d));
+        await commitFix();
+
+        await resume(guarded);
+
+        verifyNever(
+          () => guard.needsRemerge(
+            directory: any(named: 'directory'),
+            defaultBranch: any(named: 'defaultBranch'),
+            featureBranch: any(named: 'featureBranch'),
+            continueCommand: any(named: 'continueCommand'),
+            pushLocalMerge: any(named: 'pushLocalMerge'),
+            uploadedTo: any(named: 'uploadedTo'),
+            version: any(named: 'version'),
+          ),
+        );
+        expect(await gitOut(dRemote, ['show', 'main:fix.txt']), isNull);
+      });
+    });
+
     group('configure + resume', () {
       late File runtimeFile;
 
@@ -5264,6 +5738,99 @@ void main() {
         );
 
         expect(requested, {PublishTarget.npm});
+      });
+
+      test('refuses commits after the release merge once one registry has '
+          'the release', () async {
+        await makeHybrid();
+        publishedVersionValue = Version(1, 2, 3);
+        mockPublishedVersion();
+        when(
+          () => publishedVersion.latestVersionFor(
+            target: any(named: 'target'),
+            directory: dMock(),
+            ggLog: any(named: 'ggLog'),
+          ),
+        ).thenAnswer((_) async => Version(1, 2, 3));
+
+        // pub.dev accepts the upload, npm fails — the first time.
+        final requested = <Set<PublishTarget>>[];
+        when(
+          () => publish.exec(
+            directory: dMock(),
+            ggLog: ggLog,
+            askBeforePublishing: false,
+            targets: any(named: 'targets'),
+            onPublished: any(named: 'onPublished'),
+          ),
+        ).thenAnswer((invocation) async {
+          final targets =
+              invocation.namedArguments[#targets] as Set<PublishTarget>;
+          final onPublished =
+              invocation.namedArguments[#onPublished]
+                  as Future<void> Function(PublishTarget);
+          requested.add({...targets});
+          for (final target in targets.toList()) {
+            if (target == PublishTarget.npm && requested.length == 1) {
+              throw Exception('npm failed');
+            }
+            await onPublished(target);
+          }
+        });
+
+        Future<void> run({bool resume = false}) => doPublish.exec(
+          directory: d,
+          ggLog: ggLog,
+          askBeforePublishing: false,
+          deleteFeatureBranch: false,
+          message: 'Publish the hybrid',
+          versionIncrement: 'patch',
+          resume: resume,
+        );
+
+        await expectLater(run, throwsA(isA<Exception>()));
+        final mergedHead = await Process.run('git', [
+          'rev-parse',
+          'HEAD',
+        ], workingDirectory: d.path);
+
+        // A fix after the partial upload cannot reach pub.dev's version.
+        await File(join(d.path, 'fix.txt')).writeAsString('fix');
+        await gitOrThrow(d, ['add', 'fix.txt']);
+        await gitOrThrow(d, ['commit', '-m', 'Fix npm']);
+        await GgState(ggLog: ggLog)
+            .writeSuccess(directory: d, key: GgState.doCommitKey);
+
+        await expectLater(
+          () => run(resume: true),
+          throwsA(
+            isA<Exception>().having(
+              (e) => rmControls(e.toString()),
+              'message',
+              allOf(
+                contains(
+                  'pub.dev already has version 1.2.4 without the commits '
+                  'added after the release merge of feat_abc.',
+                ),
+                contains(
+                  '"git reset --hard '
+                  '${(mergedHead.stdout as String).trim()}"',
+                ),
+                contains('run "gg multi do publish --continue"'),
+              ),
+            ),
+          ),
+        );
+        expect(requested, hasLength(1));
+
+        // Following the advice lets npm get the release.
+        await gitOrThrow(d, [
+          'reset',
+          '--hard',
+          (mergedHead.stdout as String).trim(),
+        ]);
+        await run(resume: true);
+        expect(requested.last, {PublishTarget.npm});
       });
 
       test('re-checks each registry after a legacy marker', () async {

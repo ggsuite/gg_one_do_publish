@@ -19,6 +19,8 @@ import 'package:gg_lang/gg_lang.dart';
 import 'package:gg_one_do_publish/src/commands/can/can_publish.dart';
 import 'package:gg_one_do_publish/src/tools/add_git_only_version_tag.dart';
 import 'package:gg_one_do_publish/src/tools/add_typescript_version_tag.dart';
+import 'package:gg_one_do_publish/src/tools/move_unreleased_changes.dart';
+import 'package:gg_one_do_publish/src/tools/release_merge_guard.dart';
 import 'package:gg_one_do_publish/src/tools/workspace_folder_guard.dart';
 import 'package:gg_process/gg_process.dart';
 import 'package:gg_publish/gg_publish.dart';
@@ -92,7 +94,8 @@ const String uploadExclusivelyOption = 'uploadExclusively';
 /// - `--channel rc` publishes the next `X.Y.Z-rc.N` prerelease of the target
 ///   version instead of the stable release.
 /// - `--continue` reuses `.gg/gg-publish.json` and skips the steps that are
-///   already done; `--restart` discards config *and* progress.
+///   already done; `--restart` discards config *and* progress. Commits added
+///   after the merge, but before any upload or tag, are merged as well.
 /// - `--upgrade` runs »dart pub upgrade [--major-versions] --tighten« right
 ///   before `can publish`. It is off by default: a release ships the
 ///   dependency constraints that were committed and tested, and new versions
@@ -130,6 +133,7 @@ class DoPublish extends DirCommand<void> {
     SyncHybridVersions? syncHybridVersions,
     DoUpgradeDeps? upgradeDeps,
     MainBranch? mainBranch,
+    ReleaseMergeGuard? releaseMergeGuard,
     // coverage:ignore-start
   }) : _canPublish = canPublish ?? CanPublish(ggLog: ggLog),
        _publishToPubDev = publish ?? Publish(ggLog: ggLog),
@@ -173,7 +177,10 @@ class DoPublish extends DirCommand<void> {
        _syncHybridVersions =
            syncHybridVersions ?? SyncHybridVersions(ggLog: ggLog),
        _upgradeDeps = upgradeDeps ?? DoUpgradeDeps(ggLog: ggLog),
-       _mainBranch = mainBranch ?? MainBranch(ggLog: ggLog) {
+       _mainBranch = mainBranch ?? MainBranch(ggLog: ggLog),
+       // Like _addVersionTag: works on the real repo, not the wrapper.
+       _releaseMergeGuard =
+           releaseMergeGuard ?? ReleaseMergeGuard(ggLog: ggLog) {
     // coverage:ignore-end
     _addArgs();
   }
@@ -516,6 +523,24 @@ class DoPublish extends DirCommand<void> {
       await progress.save(file: stateFile);
     }
 
+    // gg_multi forwards its own --continue via [resume].
+    final continueCommand = cliContinue
+        ? 'gg do publish --continue'
+        : 'gg multi do publish --continue';
+
+    // Resumed after the merge, before the tag: re-check the merge below.
+    final uploadedBeforeRecheck = resuming
+        ? await _uploadedIfMergeIsRechecked(
+            directory: directory,
+            progress: progress,
+            mergeOnly: isMergeOnly,
+          )
+        : null;
+    // The tag step leaves HEAD on the default branch; work on the feature.
+    if (uploadedBeforeRecheck != null) {
+      await _checkoutFeatureBranch(directory, featureBranch);
+    }
+
     // Step 5b: A hybrid carries two version numbers describing one artifact,
     // and nothing keeps them together — they drift. Reconcile them to the
     // higher one before anything reads a version, and commit the result so
@@ -615,8 +640,7 @@ class DoPublish extends DirCommand<void> {
         throw Exception(
           cError(
             'The repository changed since the failed publish. Run '
-            '"gg do commit" first, then resume with '
-            '"gg do publish --continue".',
+            '"gg do commit" first, then resume with "$continueCommand".',
           ),
         );
       }
@@ -648,6 +672,33 @@ class DoPublish extends DirCommand<void> {
       ggLog: ggLog,
       verbose: isVerbose,
     );
+
+    // Commits added after the release merge re-run the merge.
+    final uploaded = uploadedBeforeRecheck ?? const <PublishTarget>[];
+    final remerge =
+        uploadedBeforeRecheck != null &&
+        await _releaseMergeGuard.needsRemerge(
+          directory: directory,
+          defaultBranch: await _defaultBranchName(directory),
+          featureBranch: featureBranch,
+          continueCommand: continueCommand,
+          pushLocalMerge: viaPullRequest
+              ? null
+              : () => _pushDefaultBranchRef(directory),
+          uploadedTo: [for (final t in uploaded) t.id],
+          version: uploaded.isEmpty
+              ? null
+              : '${await _manifestVersion(directory, uploaded.first)}',
+        );
+    if (remerge) {
+      // Not saved: a resume that fails before the merge detects it again.
+      progress = progress.copyWith(
+        doneSteps: [...progress.doneSteps.where((s) => s != 'merge')],
+      );
+      if (!isMergeOnly && await _supportsChangeLog(directory)) {
+        await _moveUnreleasedChanges(directory);
+      }
+    }
 
     // Push the feature branch — but only while the merge is still open: a
     // resumed run whose merge already happened has nothing new to offer
@@ -743,14 +794,21 @@ class DoPublish extends DirCommand<void> {
         configFile.deleteSync();
       }
 
+      // A second merge of the same release is told apart on main.
       await _merge(
         directory: directory,
-        message: resolvedMessage,
+        message: remerge && resolvedMessage != null
+            ? '$resolvedMessage (commits after the release merge)'
+            : resolvedMessage,
         verbose: isVerbose,
         viaPullRequest: viaPullRequest,
         deleteSourceBranch: resolvedDelete,
       );
       await markStepDone('merge');
+      await _releaseMergeGuard.recordMergedHead(
+        directory: directory,
+        featureBranch: featureBranch,
+      );
     }
 
     // In the pull-request flow the provider already updated main when it
@@ -924,6 +982,10 @@ class DoPublish extends DirCommand<void> {
     if (configFile.existsSync()) {
       configFile.deleteSync();
     }
+    await _releaseMergeGuard.forgetMergedHead(
+      directory: directory,
+      featureBranch: featureBranch,
+    );
   }
 
   final Publish _publishToPubDev;
@@ -952,6 +1014,7 @@ class DoPublish extends DirCommand<void> {
   final DoConfigurePublish _configurePublish;
   final EnsurePublishConfigIgnored _ensureIgnored;
   final WaitUntilPublished _waitUntilPublished;
+  final ReleaseMergeGuard _releaseMergeGuard;
 
   /// Resolves the default branch — what the remote declares as `origin/HEAD`,
   /// else a local `main`/`master`. The same resolver the merge flow uses, so
@@ -1832,6 +1895,77 @@ class DoPublish extends DirCommand<void> {
     }
 
     return result.stdout.toString().trim().isNotEmpty;
+  }
+
+  // ...........................................................................
+  /// The registries that already have the release, when a resumed merge is
+  /// to be re-checked — or null: no merge yet, tagged, every registry has it
+  /// (gg's lock-file commits may follow then), or an older gg's marker.
+  Future<List<PublishTarget>?> _uploadedIfMergeIsRechecked({
+    required Directory directory,
+    required PublishState progress,
+    required bool mergeOnly,
+  }) async {
+    if (!progress.isStepDone('merge') ||
+        progress.isStepDone('tag') ||
+        progress.hasLegacyRegistryStep) {
+      return null;
+    }
+    if (mergeOnly) {
+      return const [];
+    }
+    final targets = (await _publishTo.targets(directory)).ordered.toList();
+    final uploaded = [
+      for (final t in targets)
+        if (progress.isStepDone(publishRegistryStep(t))) t,
+    ];
+    return targets.isNotEmpty && uploaded.length == targets.length
+        ? null
+        : uploaded;
+  }
+
+  // ...........................................................................
+  /// The version the manifest of [target] carries.
+  static Future<Version> _manifestVersion(
+    Directory directory,
+    PublishTarget target,
+  ) async {
+    final catalog = await LanguageCatalog.load();
+    return target.manifestIn(directory, catalog).readVersion();
+  }
+
+  // ...........................................................................
+  /// Moves the »## Unreleased« entries of commits added after the release
+  /// merge into the released version's section — they belong to it now.
+  /// Committed like the changelog release, keeping the recorded states.
+  Future<void> _moveUnreleasedChanges(Directory directory) async {
+    final file = File(join(directory.path, 'CHANGELOG.md'));
+    final version = await _fromPubspec.fromDirectory(directory: directory);
+    final changelog = file.readAsStringSync();
+    final moved = moveUnreleasedChanges(changelog, version: version);
+    if (moved == changelog) {
+      return;
+    }
+
+    final hashBefore = await _state.currentHash(
+      directory: directory,
+      ggLog: <String>[].add,
+    );
+    file.writeAsStringSync(moved);
+    await _state.updateHash(hash: hashBefore, directory: directory);
+    await _systemCommit.commit(
+      ggLog: <String>[].add,
+      directory: directory,
+      message:
+          '${ggCommitPrefix}Add the changes after the release merge to '
+          '$version',
+    );
+    ggLog(
+      cDetail(
+        'Moved the »## Unreleased« entries of CHANGELOG.md into '
+        '»## $version«.',
+      ),
+    );
   }
 
   /// Wrapper around `_processWrapper.run` that prints the command in verbose

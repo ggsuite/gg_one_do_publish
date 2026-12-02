@@ -6,6 +6,7 @@
 
 - Upgrade the SDK, the dependencies and the DNA
 - Upgrade the SDK and the DNA and run migrate_doc_structure.dart
+- Merge commits added after the release merge again when gg do publish continues, so package, main and tag stay in sync
 
 ## 2.13.0 - 2026-11-15
 
