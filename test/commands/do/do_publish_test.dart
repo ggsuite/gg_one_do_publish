@@ -3266,7 +3266,10 @@ void main() {
           ),
           throwsA(isA<Exception>()),
         );
-        expect(PublishState.tryLoad(d)!.isStepDone('merge'), isTrue);
+        final state = PublishState.tryLoad(d)!;
+        expect(state.isStepDone('merge'), isTrue);
+        // The state keeps the feature-branch head the merge carried.
+        expect(state.mergedHead, await gitOut(d, ['rev-parse', 'HEAD']));
         mockPublishIsSuccessful(success: true, askBeforePublishing: false);
         messages.clear();
       }
@@ -3376,16 +3379,6 @@ void main() {
           'Ticket merge message (commits after the release merge)',
         );
         expect(DoConfigurePublish.stateFileFor(d).existsSync(), isFalse);
-        // The remembered merge head is gone with the run.
-        expect(
-          await gitOut(d, [
-            'rev-parse',
-            '--verify',
-            '--quiet',
-            ReleaseMergeGuard.mergedHeadRef('feat_abc'),
-          ]),
-          isNull,
-        );
       });
 
       test('moves the unreleased changelog entries of the fix into the '
@@ -3642,18 +3635,6 @@ void main() {
       test('is not consulted once every registry has the upload', () async {
         // After the uploads gg's own lock-file commits may follow.
         final guard = MockReleaseMergeGuard();
-        when(
-          () => guard.recordMergedHead(
-            directory: any(named: 'directory'),
-            featureBranch: any(named: 'featureBranch'),
-          ),
-        ).thenAnswer((_) async {});
-        when(
-          () => guard.forgetMergedHead(
-            directory: any(named: 'directory'),
-            featureBranch: any(named: 'featureBranch'),
-          ),
-        ).thenAnswer((_) async {});
         final guarded = makeGuardedPublish(releaseMergeGuard: guard);
         await failUpload(guarded);
         final state = PublishState.tryLoad(d)!;
@@ -3670,9 +3651,10 @@ void main() {
             defaultBranch: any(named: 'defaultBranch'),
             featureBranch: any(named: 'featureBranch'),
             continueCommand: any(named: 'continueCommand'),
+            mergedHead: any(named: 'mergedHead'),
             pushLocalMerge: any(named: 'pushLocalMerge'),
             uploadedTo: any(named: 'uploadedTo'),
-            version: any(named: 'version'),
+            releasedVersion: any(named: 'releasedVersion'),
           ),
         );
         expect(await gitOut(dRemote, ['show', 'main:fix.txt']), isNull);

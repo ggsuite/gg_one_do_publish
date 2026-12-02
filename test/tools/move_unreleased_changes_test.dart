@@ -85,6 +85,112 @@ void main() {
       );
     });
 
+    test('moves an entry with its sub-items and wrapped lines', () {
+      const changelog =
+          '# Changelog\n'
+          '\n'
+          '## Unreleased\n'
+          '\n'
+          '### Fixed\n'
+          '\n'
+          '- Fix the upload\n'
+          '  - retry on a timeout\n'
+          '  wrapped detail\n'
+          '\n'
+          '  second paragraph\n'
+          '- Fix the build\n'
+          'lazily wrapped\n'
+          '\n'
+          '## 1.2.4 - 2026-12-01\n'
+          '\n'
+          '### Fixed\n'
+          '\n'
+          '- Fix the tests\n'
+          '  wrapped detail\n';
+
+      expect(
+        moveUnreleasedChanges(changelog, version: version),
+        '# Changelog\n'
+        '\n'
+        '## 1.2.4 - 2026-12-01\n'
+        '\n'
+        '### Fixed\n'
+        '\n'
+        '- Fix the tests\n'
+        '  wrapped detail\n'
+        '- Fix the upload\n'
+        '  - retry on a timeout\n'
+        '  wrapped detail\n'
+        '\n'
+        '  second paragraph\n'
+        '- Fix the build\n'
+        'lazily wrapped\n',
+      );
+    });
+
+    test('does not repeat an entry the version already lists', () {
+      const changelog =
+          '## Unreleased\n'
+          '\n'
+          '- Fix it\n'
+          '  - in detail\n'
+          '- Fix it\n'
+          '\n'
+          '## 1.2.4 - 2026-12-01\n'
+          '\n'
+          '- Fix it\n'
+          '  - in detail\n';
+
+      expect(
+        moveUnreleasedChanges(changelog, version: version),
+        '## 1.2.4 - 2026-12-01\n'
+        '\n'
+        '- Fix it\n'
+        '  - in detail\n'
+        '- Fix it\n',
+      );
+    });
+
+    test('keeps link references and text at the end of the section', () {
+      const changelog =
+          '# Changelog\n'
+          '\n'
+          '## [Unreleased]\n'
+          '\n'
+          'Notes before the entries.\n'
+          '\n'
+          '### Added\n'
+          '\n'
+          '- Add the fix\n'
+          '\n'
+          '[Unreleased]: https://example.com/compare/1.2.4...HEAD\n'
+          '\n'
+          '## [1.2.4] - 2026-12-01\n'
+          '\n'
+          '### Added\n'
+          '\n'
+          '- Add the feature\n'
+          '\n'
+          '[1.2.4]: https://example.com/releases/1.2.4\n'
+          'More text.\n';
+
+      expect(
+        moveUnreleasedChanges(changelog, version: version),
+        '# Changelog\n'
+        '\n'
+        '## [1.2.4] - 2026-12-01\n'
+        '\n'
+        '### Added\n'
+        '\n'
+        '- Add the feature\n'
+        '- Add the fix\n'
+        '\n'
+        '[1.2.4]: https://example.com/releases/1.2.4\n'
+        'More text.\n'
+        'Notes before the entries.\n',
+      );
+    });
+
     group('returns the changelog unchanged', () {
       test('without an unreleased section', () {
         const changelog = '# Changelog\n\n## 1.2.4 - 2026-12-01\n\n- A\n';

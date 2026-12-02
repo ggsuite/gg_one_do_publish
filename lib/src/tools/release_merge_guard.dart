@@ -14,17 +14,9 @@ import 'package:gg_one_merge/gg_one_merge.dart';
 import 'package:gg_process/gg_process.dart';
 import 'package:mocktail/mocktail.dart' as mocktail;
 
-/// Checks a resumed publish whose release merge is done, but whose upload
-/// and tag are still open, for commits the feature branch gained after the
-/// merge — a fix for a failed upload, say.
-///
-/// The upload runs from the feature branch and the tag lands on the default
-/// branch. Without this check such a commit would ship to the registry but
-/// reach neither the default branch nor the tag.
-///
-/// The feature-branch head the merge carried is kept in the git ref
-/// [mergedHeadRef] — the run state belongs to gg_one_core and has no field
-/// for it, and a ref keeps the commit alive without touching the worktree.
+/// Finds commits a feature branch gained after its release merge, so a
+/// resumed publish merges them too instead of uploading them past the
+/// default branch and the tag.
 class ReleaseMergeGuard {
   /// Constructor.
   ReleaseMergeGuard({
@@ -34,54 +26,21 @@ class ReleaseMergeGuard {
   });
 
   // ...........................................................................
-  /// Remembers HEAD as the state of [featureBranch] the release merge
-  /// carried. Bookkeeping only: a failure is reported, not thrown — the check
-  /// then compares with the local default branch instead.
-  Future<void> recordMergedHead({
-    required Directory directory,
-    required String featureBranch,
-  }) async {
-    final result = await _git(directory, [
-      'update-ref',
-      mergedHeadRef(featureBranch),
-      'HEAD',
-    ]);
-    if (result.exitCode != 0) {
-      ggLog(
-        cWarn(
-          'Could not remember the merged state of $featureBranch: '
-          '${'${result.stderr}'.trim()}',
-        ),
-      );
-    }
-  }
-
-  // ...........................................................................
-  /// Forgets what [recordMergedHead] remembered, once the publish is through.
-  Future<void> forgetMergedHead({
-    required Directory directory,
-    required String featureBranch,
-  }) async {
-    // A ref that is already gone is fine.
-    await _git(directory, ['update-ref', '-d', mergedHeadRef(featureBranch)]);
-  }
-
-  // ...........................................................................
-  /// Returns whether HEAD carries content the release merge lacks, and then
-  /// prepares the merge to run again. Throws when it cannot run again: a
-  /// registry in [uploadedTo] has the release, or origin moved on.
+  /// Whether HEAD changed since [mergedHead] (else the local default branch)
+  /// and the merge has to run again, which is prepared then. Throws when it
+  /// cannot: a registry in [uploadedTo] has the release, or origin moved on.
   Future<bool> needsRemerge({
     required Directory directory,
     required String defaultBranch,
     required String featureBranch,
     required String continueCommand,
-    Future<void> Function()? pushLocalMerge,
+    required String? mergedHead,
+    bool pushLocalMerge = false,
     List<String> uploadedTo = const [],
-    String? version,
+    Future<String> Function()? releasedVersion,
   }) async {
     try {
       // Older gg kept no head; the merge flows leave main on the merge.
-      final mergedHead = await _mergedHead(directory, featureBranch);
       final base = mergedHead ?? 'refs/heads/$defaultBranch';
       if ((await _releaseChanges(directory, base)).isEmpty) {
         return false;
@@ -92,10 +51,12 @@ class ReleaseMergeGuard {
             ? 'revert them'
             : 'keep them on a branch of their own, then reset with '
                   '"git reset --hard $mergedHead"';
+        final version = await releasedVersion?.call();
         throw Exception(
           cError(
             '${uploadedTo.join(' and ')} already '
-            '${uploadedTo.length == 1 ? 'has' : 'have'} version $version '
+            '${uploadedTo.length == 1 ? 'has' : 'have'} '
+            '${version == null ? 'the release' : 'version $version'} '
             'without the commits added after the release merge of '
             '$featureBranch. Take those commits back ($reset), run '
             '"$continueCommand", and publish them with the next version.',
@@ -105,14 +66,13 @@ class ReleaseMergeGuard {
 
       final remote = 'origin/$defaultBranch';
       await _network(directory, ['fetch', 'origin', defaultBranch]);
-      final local = 'refs/heads/$defaultBranch';
-      if (pushLocalMerge != null &&
-          !await _isAncestor(directory, local, remote)) {
-        await _push(
-          pushLocalMerge,
-          defaultBranch,
-          featureBranch,
-          continueCommand,
+      if (pushLocalMerge &&
+          !await _isAncestor(directory, 'refs/heads/$defaultBranch', remote)) {
+        await _pushLocalMerge(
+          directory: directory,
+          defaultBranch: defaultBranch,
+          featureBranch: featureBranch,
+          continueCommand: continueCommand,
         );
       }
 
@@ -149,13 +109,6 @@ class ReleaseMergeGuard {
   /// Receives the notice that the merge runs again.
   final GgLog ggLog;
 
-  /// How many first-parent commits are searched for the merged state.
-  static const int searchDepth = 200;
-
-  /// The ref that remembers the merged state of [featureBranch].
-  static String mergedHeadRef(String featureBranch) =>
-      'refs/gg/merged-head/$featureBranch';
-
   /// Example instance for tests.
   factory ReleaseMergeGuard.example() => ReleaseMergeGuard(ggLog: print);
 
@@ -165,6 +118,9 @@ class ReleaseMergeGuard {
 
   final GgProcessWrapper _processWrapper;
   final GitRetry _gitRetry;
+
+  /// How many first-parent commits are searched for the merged state.
+  static const int _searchDepth = 200;
 
   // ...........................................................................
   Future<ProcessResult> _git(Directory directory, List<String> args) =>
@@ -200,36 +156,25 @@ class ReleaseMergeGuard {
 
   // ...........................................................................
   /// Pushes the local merge, explaining what to do when origin refuses it.
-  Future<void> _push(
-    Future<void> Function() push,
-    String defaultBranch,
-    String featureBranch,
-    String continueCommand,
-  ) async {
+  Future<void> _pushLocalMerge({
+    required Directory directory,
+    required String defaultBranch,
+    required String featureBranch,
+    required String continueCommand,
+  }) async {
     try {
-      await push();
-    } catch (e) {
+      await _network(directory, ['push', 'origin', defaultBranch]);
+    } on _GitFailure catch (e) {
       throw Exception(
         cError(
           'The release merge on $defaultBranch could not be pushed. If '
           'origin/$defaultBranch got other commits meanwhile, put the merge '
           'on top of them with "git rebase origin/$defaultBranch '
           '$defaultBranch" and "git checkout $featureBranch", then run '
-          '"$continueCommand".\n${rmConsoleColors('$e')}',
+          '"$continueCommand".\n${e.message}',
         ),
       );
     }
-  }
-
-  // ...........................................................................
-  Future<String?> _mergedHead(Directory directory, String featureBranch) async {
-    final result = await _git(directory, [
-      'rev-parse',
-      '--verify',
-      '--quiet',
-      mergedHeadRef(featureBranch),
-    ]);
-    return result.exitCode == 0 ? result.stdout.toString().trim() : null;
   }
 
   // ...........................................................................
@@ -273,7 +218,7 @@ class ReleaseMergeGuard {
       'log',
       '--first-parent',
       '-n',
-      '$searchDepth',
+      '$_searchDepth',
       '--format=%T',
       'HEAD',
     ]);

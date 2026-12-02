@@ -19,6 +19,7 @@ void main() {
   late Directory d;
   late Directory dRemote;
   late ReleaseMergeGuard guard;
+  String? mergedHead;
   final messages = <String>[];
   const continueCommand = 'gg do publish --continue';
 
@@ -73,21 +74,24 @@ void main() {
   // ...........................................................................
   Future<bool> needsRemerge({
     String defaultBranch = 'main',
-    Future<void> Function()? pushLocalMerge,
+    bool pushLocalMerge = false,
     List<String> uploadedTo = const [],
+    Future<String> Function()? releasedVersion,
   }) => guard.needsRemerge(
     directory: d,
     defaultBranch: defaultBranch,
     featureBranch: 'feat',
     continueCommand: continueCommand,
+    mergedHead: mergedHead,
     pushLocalMerge: pushLocalMerge,
     uploadedTo: uploadedTo,
-    version: '1.2.4',
+    releasedVersion: releasedVersion,
   );
 
   // ...........................................................................
-  Future<void> recordMergedHead() =>
-      guard.recordMergedHead(directory: d, featureBranch: 'feat');
+  // Remembers HEAD as the state the release merge carried.
+  Future<void> recordMergedHead() async =>
+      mergedHead = await git(['rev-parse', 'HEAD']);
 
   // ...........................................................................
   Matcher throwsMessage(Matcher matcher) => throwsA(
@@ -100,6 +104,7 @@ void main() {
 
   setUp(() async {
     messages.clear();
+    mergedHead = null;
     (d, dRemote) = await initCachedRepoPair(
       key: 'release_merge_guard',
       build: (local, remote) async {
@@ -128,43 +133,6 @@ void main() {
   });
 
   group('ReleaseMergeGuard', () {
-    group('recordMergedHead(), forgetMergedHead()', () {
-      test('keep HEAD in a ref of the feature branch', () async {
-        final ref = ReleaseMergeGuard.mergedHeadRef('feat');
-        expect(ref, 'refs/gg/merged-head/feat');
-
-        await recordMergedHead();
-        expect(await git(['rev-parse', ref]), await git(['rev-parse', 'HEAD']));
-
-        await guard.forgetMergedHead(directory: d, featureBranch: 'feat');
-        final gone = await Process.run('git', [
-          'rev-parse',
-          '--verify',
-          '--quiet',
-          ref,
-        ], workingDirectory: d.path);
-        expect(gone.exitCode, isNot(0));
-
-        // Forgetting twice is fine.
-        await guard.forgetMergedHead(directory: d, featureBranch: 'feat');
-      });
-
-      test('warn instead of failing the release', () async {
-        guard = ReleaseMergeGuard(
-          ggLog: messages.add,
-          processWrapper: const _FailingGit('update-ref'),
-        );
-
-        await recordMergedHead();
-
-        expect(
-          rmConsoleColors(messages.single),
-          'Could not remember the merged state of feat: fatal: update-ref '
-          'failed',
-        );
-      });
-    });
-
     group('needsRemerge()', () {
       group('returns false', () {
         test('when the default branch carries the content of HEAD', () async {
@@ -197,6 +165,18 @@ void main() {
           await addForeignCommitOnOrigin();
 
           expect(await needsRemerge(), isFalse);
+        });
+
+        test('without reading the released version', () async {
+          await squashMerge();
+
+          expect(
+            await needsRemerge(
+              uploadedTo: ['pub.dev'],
+              releasedVersion: () => fail('Read only for the error.'),
+            ),
+            isFalse,
+          );
         });
 
         test('when main moved on while the merge was waited for', () async {
@@ -285,12 +265,7 @@ void main() {
           final squash = await squashMerge(push: false);
           await commitFile('fix.txt', 'fix');
 
-          expect(
-            await needsRemerge(
-              pushLocalMerge: () => git(['push', 'origin', 'main']),
-            ),
-            isTrue,
-          );
+          expect(await needsRemerge(pushLocalMerge: true), isTrue);
 
           expect(await git(['rev-parse', 'origin/main']), squash);
           expect(
@@ -309,7 +284,8 @@ void main() {
 
           expect(
             await needsRemerge(
-              pushLocalMerge: () async => fail('Nothing to push.'),
+              // A push of the older local main would be rejected.
+              pushLocalMerge: true,
             ),
             isTrue,
           );
@@ -320,11 +296,13 @@ void main() {
         test('when a registry has the release already', () async {
           await squashMerge();
           await recordMergedHead();
-          final mergedHead = await git(['rev-parse', 'HEAD']);
           await commitFile('fix.txt', 'fix');
 
           await expectLater(
-            () => needsRemerge(uploadedTo: ['pub.dev']),
+            () => needsRemerge(
+              uploadedTo: ['pub.dev'],
+              releasedVersion: () async => '1.2.4',
+            ),
             throwsMessage(
               contains(
                 'pub.dev already has version 1.2.4 without the commits '
@@ -345,7 +323,7 @@ void main() {
             () => needsRemerge(uploadedTo: ['pub.dev', 'npm']),
             throwsMessage(
               contains(
-                'pub.dev and npm already have version 1.2.4 without the '
+                'pub.dev and npm already have the release without the '
                 'commits added after the release merge of feat. Take those '
                 'commits back (revert them)',
               ),
@@ -393,14 +371,11 @@ void main() {
 
         test('when the local merge cannot be pushed', () async {
           await squashMerge(push: false);
+          await addForeignCommitOnOrigin();
           await commitFile('fix.txt', 'fix');
 
           await expectLater(
-            () => needsRemerge(
-              pushLocalMerge: () async => throw Exception(
-                cError('git push origin main failed: rejected'),
-              ),
-            ),
+            () => needsRemerge(pushLocalMerge: true),
             throwsMessage(
               allOf(
                 contains(
@@ -409,7 +384,7 @@ void main() {
                   'top of them with "git rebase origin/main main" and "git '
                   'checkout feat", then run "$continueCommand".',
                 ),
-                contains('git push origin main failed: rejected'),
+                contains('git push origin main failed:'),
               ),
             ),
           );
@@ -469,10 +444,7 @@ class _FailingGit extends GgProcessWrapper {
     Encoding? stdoutEncoding,
     Encoding? stderrEncoding,
   }) async {
-    // The remembered head is only read; its lookup may fail quietly.
-    if (arguments.first == failing &&
-        !arguments.contains('--quiet') &&
-        !arguments.contains('--abbrev-ref')) {
+    if (arguments.first == failing) {
       return ProcessResult(0, 128, '', 'fatal: $failing failed');
     }
     return Process.run(

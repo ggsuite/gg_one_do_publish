@@ -25,7 +25,7 @@
     "uses": {
       "gg_one_core": "GgState, GgSystemCommit, publish config, GgRc",
       "gg_one_commit": "CanCommit, DidCommit, DoPush, DoUpgradeDeps",
-      "gg_one_merge": "merge into the default branch",
+      "gg_one_merge": "merge into the default branch; isLockFile for the release merge guard",
       "gg_publish": "registry upload, WaitUntilPublished",
       "gg_changelog": "CHANGELOG release section",
       "gg_version": "version bump",
