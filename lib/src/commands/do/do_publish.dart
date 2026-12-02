@@ -19,7 +19,9 @@ import 'package:gg_lang/gg_lang.dart';
 import 'package:gg_one_do_publish/src/commands/can/can_publish.dart';
 import 'package:gg_one_do_publish/src/tools/add_git_only_version_tag.dart';
 import 'package:gg_one_do_publish/src/tools/add_typescript_version_tag.dart';
+import 'package:gg_one_do_publish/src/tools/move_unreleased_changes.dart';
 import 'package:gg_one_do_publish/src/tools/npm_prepublish.dart';
+import 'package:gg_one_do_publish/src/tools/release_merge_guard.dart';
 import 'package:gg_one_do_publish/src/tools/workspace_folder_guard.dart';
 import 'package:gg_process/gg_process.dart';
 import 'package:gg_publish/gg_publish.dart';
@@ -105,7 +107,8 @@ const String runChecksOption = 'runChecks';
 /// - `--channel rc` publishes the next `X.Y.Z-rc.N` prerelease of the target
 ///   version instead of the stable release.
 /// - `--continue` reuses `.gg/gg-publish.json` and skips the steps that are
-///   already done; `--restart` discards config *and* progress.
+///   already done; `--restart` discards config *and* progress. Commits added
+///   after the merge, but before any upload or tag, are merged as well.
 /// - `--upgrade` runs »dart pub upgrade [--major-versions] --tighten« right
 ///   before `can publish`. It is off by default: a release ships the
 ///   dependency constraints that were committed and tested, and new versions
@@ -143,6 +146,7 @@ class DoPublish extends DirCommand<void> {
     SyncHybridVersions? syncHybridVersions,
     DoUpgradeDeps? upgradeDeps,
     MainBranch? mainBranch,
+    ReleaseMergeGuard? releaseMergeGuard,
     NpmPrepublish? npmPrepublish,
     // coverage:ignore-start
   }) : _canPublish = canPublish ?? CanPublish(ggLog: ggLog),
@@ -188,6 +192,10 @@ class DoPublish extends DirCommand<void> {
            syncHybridVersions ?? SyncHybridVersions(ggLog: ggLog),
        _upgradeDeps = upgradeDeps ?? DoUpgradeDeps(ggLog: ggLog),
        _mainBranch = mainBranch ?? MainBranch(ggLog: ggLog),
+       // Like _addVersionTag: works on the real repo, not the wrapper.
+       _releaseMergeGuard =
+           releaseMergeGuard ?? ReleaseMergeGuard(ggLog: ggLog),
+       _headHash = HeadHash(ggLog: ggLog),
        _npmPrepublish = npmPrepublish ?? NpmPrepublish(ggLog: ggLog) {
     // coverage:ignore-end
     _addArgs();
@@ -525,12 +533,37 @@ class DoPublish extends DirCommand<void> {
       // survives until the publish is through.
       mergeMessage: resolvedMessage,
       versionIncrement: resolvedIncrement,
+      mergedHead: resuming ? runtimeState.mergedHead : null,
     );
     await progress.save(file: stateFile);
 
     Future<void> markStepDone(String step) async {
       progress = progress.withStepDone(step);
       await progress.save(file: stateFile);
+    }
+
+    // gg_multi forwards its own --continue via [resume].
+    final continueCommand = cliContinue
+        ? 'gg do publish --continue'
+        : 'gg multi do publish --continue';
+
+    // Re-check a resumed merge while the tag and an upload are still open.
+    final targets = resuming && !isMergeOnly
+        ? (await _publishTo.targets(directory)).ordered.toList()
+        : <PublishTarget>[];
+    final uploaded = [
+      for (final t in targets)
+        if (progress.isStepDone(publishRegistryStep(t))) t,
+    ];
+    final recheckMerge =
+        resuming &&
+        progress.isStepDone('merge') &&
+        !progress.isStepDone('tag') &&
+        !progress.hasLegacyRegistryStep &&
+        (targets.isEmpty || uploaded.length < targets.length);
+    // The tag step leaves HEAD on the default branch; work on the feature.
+    if (recheckMerge) {
+      await _checkoutFeatureBranch(directory, featureBranch);
     }
 
     // Step 5b: A hybrid carries two version numbers describing one artifact,
@@ -632,8 +665,7 @@ class DoPublish extends DirCommand<void> {
         throw Exception(
           cError(
             'The repository changed since the failed publish. Run '
-            '"gg do commit" first, then resume with '
-            '"gg do publish --continue".',
+            '"gg do commit" first, then resume with "$continueCommand".',
           ),
         );
       }
@@ -665,6 +697,31 @@ class DoPublish extends DirCommand<void> {
       ggLog: ggLog,
       verbose: isVerbose,
     );
+
+    // Commits added after the release merge re-run the merge.
+    final remerge =
+        recheckMerge &&
+        await _releaseMergeGuard.needsRemerge(
+          directory: directory,
+          defaultBranch: await _defaultBranchName(directory),
+          featureBranch: featureBranch,
+          continueCommand: continueCommand,
+          mergedHead: progress.mergedHead,
+          pushLocalMerge: !viaPullRequest,
+          uploadedTo: [for (final t in uploaded) t.id],
+          // Read only for the error that needs it.
+          releasedVersion: () async =>
+              '${await _manifestVersion(directory, uploaded.first)}',
+        );
+    if (remerge) {
+      // Not saved: a resume that fails before the merge detects it again.
+      progress = progress.copyWith(
+        doneSteps: [...progress.doneSteps.where((s) => s != 'merge')],
+      );
+      if (!isMergeOnly && await _supportsChangeLog(directory)) {
+        await _moveUnreleasedChanges(directory);
+      }
+    }
 
     // Push the feature branch — but only while the merge is still open: a
     // resumed run whose merge already happened has nothing new to offer
@@ -760,12 +817,22 @@ class DoPublish extends DirCommand<void> {
         configFile.deleteSync();
       }
 
+      // A second merge of the same release is told apart on main.
       await _merge(
         directory: directory,
-        message: resolvedMessage,
+        message: remerge && resolvedMessage != null
+            ? '$resolvedMessage (commits after the release merge)'
+            : resolvedMessage,
         verbose: isVerbose,
         viaPullRequest: viaPullRequest,
         deleteSourceBranch: resolvedDelete,
+      );
+      progress = progress.copyWith(
+        mergedHead: await _headHash.get(
+          directory: directory,
+          ggLog: <String>[].add,
+          force: true,
+        ),
       );
       await markStepDone('merge');
     }
@@ -982,6 +1049,8 @@ class DoPublish extends DirCommand<void> {
   final DoConfigurePublish _configurePublish;
   final EnsurePublishConfigIgnored _ensureIgnored;
   final WaitUntilPublished _waitUntilPublished;
+  final ReleaseMergeGuard _releaseMergeGuard;
+  final HeadHash _headHash;
 
   /// Resolves the default branch — what the remote declares as `origin/HEAD`,
   /// else a local `main`/`master`. The same resolver the merge flow uses, so
@@ -1069,10 +1138,7 @@ class DoPublish extends DirCommand<void> {
     // Read the version from the manifest that describes THIS registry. The
     // two are equal after the reconciliation, but reading the right one keeps
     // the check honest if a manual edit broke that.
-    final catalog = await LanguageCatalog.load();
-    final currentVersion = await target
-        .manifestIn(directory, catalog)
-        .readVersion();
+    final currentVersion = await _manifestVersion(directory, target);
 
     try {
       // Prereleases never become the registry's "latest" version, so they
@@ -1117,19 +1183,12 @@ class DoPublish extends DirCommand<void> {
     required GgLog ggLog,
     required Version version,
   }) async {
-    final hashBefore = await _state.currentHash(
-      directory: directory,
-      ggLog: ggLog,
-    );
-
-    await _state.updateHash(hash: hashBefore, directory: directory);
-
     // A resumed run finds the sync already committed; the system commit
     // reports »nothing to do« instead of throwing.
-    await _systemCommit.commit(
-      ggLog: ggLog,
+    await _commitKeepingHash(
       directory: directory,
-      message: '${ggCommitPrefix}Sync manifest versions to $version',
+      ggLog: ggLog,
+      edit: () async => '${ggCommitPrefix}Sync manifest versions to $version',
     );
   }
 
@@ -1467,25 +1526,19 @@ class DoPublish extends DirCommand<void> {
     required GgLog ggLog,
     required GgLog reportLog,
   }) async {
-    final hashBefore = await _state.currentHash(
-      directory: directory,
-      ggLog: ggLog,
-    );
-
-    await _releaseChangelog.exec(directory: directory, ggLog: ggLog);
-
-    await _state.updateHash(hash: hashBefore, directory: directory);
-
     // The changelog release is a no-op once the version already has a
     // section in CHANGELOG.md — a run that bumped the version and released
     // the changelog but died before the registry upload reaches exactly that
     // state. The system commit reports »nothing to do« instead of throwing,
     // so the repair run gets past the step that is already done.
-    final result = await _systemCommit.commit(
-      ggLog: ggLog,
+    final result = await _commitKeepingHash(
       directory: directory,
-      message: '${ggCommitPrefix}Prepare changelog for release',
+      ggLog: ggLog,
       ammendWhenNotPushed: true,
+      edit: () async {
+        await _releaseChangelog.exec(directory: directory, ggLog: ggLog);
+        return '${ggCommitPrefix}Prepare changelog for release';
+      },
     );
     if (!result.systemCommitCreated) {
       reportLog('The changelog is already released — nothing to commit.');
@@ -1508,11 +1561,28 @@ class DoPublish extends DirCommand<void> {
       return;
     }
 
-    final hashBefore = await _state.currentHash(
+    late Version newVersion;
+    // When resuming after a failed publish, the version is already bumped
+    // and committed, so there is nothing left to commit — the system commit
+    // reports that instead of throwing, which keeps »do publish« idempotent.
+    final result = await _commitKeepingHash(
       directory: directory,
       ggLog: ggLog,
+      edit: () async {
+        await _bumpVersion(directory, ggLog);
+        newVersion = await _fromPubspec.fromDirectory(directory: directory);
+        return '${ggCommitPrefix}Finish development of version $newVersion';
+      },
     );
+    if (!result.systemCommitCreated) {
+      ggLog('Version $newVersion is already prepared — nothing to commit.');
+    }
+  }
 
+  // ...........................................................................
+  /// Writes the next version into the manifest, refusing when CHANGELOG.md
+  /// already has a section for it.
+  Future<void> _bumpVersion(Directory directory, GgLog ggLog) async {
     final currentVersion = await _currentVersionForIncrementSelection(
       directory: directory,
       ggLog: ggLog,
@@ -1545,22 +1615,30 @@ class DoPublish extends DirCommand<void> {
       channel: releaseChannel,
       publishedVersion: currentVersion,
     );
+  }
 
+  // ...........................................................................
+  /// Runs [edit], carries the recorded check results over to what it changed
+  /// and commits that with the message [edit] returns. The commit's result
+  /// tells whether there was anything to commit.
+  Future<GgSystemCommitResult> _commitKeepingHash({
+    required Directory directory,
+    required GgLog ggLog,
+    required Future<String> Function() edit,
+    bool ammendWhenNotPushed = false,
+  }) async {
+    final hashBefore = await _state.currentHash(
+      directory: directory,
+      ggLog: ggLog,
+    );
+    final message = await edit();
     await _state.updateHash(hash: hashBefore, directory: directory);
-
-    final newVersion = await _fromPubspec.fromDirectory(directory: directory);
-
-    // When resuming after a failed publish, the version is already bumped
-    // and committed, so there is nothing left to commit — the system commit
-    // reports that instead of throwing, which keeps »do publish« idempotent.
-    final result = await _systemCommit.commit(
+    return _systemCommit.commit(
       ggLog: ggLog,
       directory: directory,
-      message: '${ggCommitPrefix}Finish development of version $newVersion',
+      message: message,
+      ammendWhenNotPushed: ammendWhenNotPushed,
     );
-    if (!result.systemCommitCreated) {
-      ggLog('Version $newVersion is already prepared — nothing to commit.');
-    }
   }
 
   /// Throws when the version about to be published already has a section in
@@ -1867,6 +1945,46 @@ class DoPublish extends DirCommand<void> {
     }
 
     return result.stdout.toString().trim().isNotEmpty;
+  }
+
+  // ...........................................................................
+  /// The version the manifest of [target] carries.
+  static Future<Version> _manifestVersion(
+    Directory directory,
+    PublishTarget target,
+  ) async {
+    final catalog = await LanguageCatalog.load();
+    return target.manifestIn(directory, catalog).readVersion();
+  }
+
+  // ...........................................................................
+  /// Moves the »## Unreleased« entries of commits added after the release
+  /// merge into the released version's section — they belong to it now.
+  /// Committed like the changelog release, keeping the recorded states.
+  Future<void> _moveUnreleasedChanges(Directory directory) async {
+    final file = File(join(directory.path, 'CHANGELOG.md'));
+    final version = await _fromPubspec.fromDirectory(directory: directory);
+    final changelog = file.readAsStringSync();
+    final moved = moveUnreleasedChanges(changelog, version: version);
+    if (moved == changelog) {
+      return;
+    }
+
+    await _commitKeepingHash(
+      directory: directory,
+      ggLog: <String>[].add,
+      edit: () async {
+        file.writeAsStringSync(moved);
+        return '${ggCommitPrefix}Add the changes after the release merge to '
+            '$version';
+      },
+    );
+    ggLog(
+      cDetail(
+        'Moved the »## Unreleased« entries of CHANGELOG.md into '
+        '»## $version«.',
+      ),
+    );
   }
 
   /// Wrapper around `_processWrapper.run` that prints the command in verbose
