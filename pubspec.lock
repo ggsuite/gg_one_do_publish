@@ -349,10 +349,10 @@ packages:
     dependency: "direct main"
     description:
       name: gg_lang
-      sha256: e9c324f3edfcf8414fbec92326acf7ba21d9f6aa9e39094ea52ae76308a674dc
+      sha256: c5586a3209f2f2f320a1248248cfe98bc1ba4ba8f300c92cce5cfc6d6c8fb2ec
       url: "https://pub.dev"
     source: hosted
-    version: "0.8.5"
+    version: "0.9.0"
   gg_log:
     dependency: "direct main"
     description:
@@ -365,32 +365,32 @@ packages:
     dependency: "direct main"
     description:
       name: gg_merge
-      sha256: "84b192a3e57c852681a115ed6b0402f4327065e093236868bc961ad0af65e87c"
+      sha256: "2998f73d89dda0252025198985e8570b4b5b88163f4041b481dbf8ecf1f35034"
       url: "https://pub.dev"
     source: hosted
-    version: "3.10.0"
+    version: "3.10.1"
   gg_one_commit:
     dependency: "direct main"
     description:
       path: "../gg_one_commit"
       relative: true
     source: path
-    version: "2.12.0"
+    version: "2.12.1"
   gg_one_core:
     dependency: "direct main"
     description:
       path: "../gg_one_core"
       relative: true
     source: path
-    version: "2.20.0"
+    version: "2.21.0"
   gg_one_merge:
     dependency: "direct main"
     description:
       name: gg_one_merge
-      sha256: "3a35800753aaa35c0f56953ebdcbb6a97570e86114047f1ddf8caae05c2c839c"
+      sha256: "5e0bcadc31aa9685015b3eb9a8c5bb753a159505234933095f1faca19f0a3d88"
       url: "https://pub.dev"
     source: hosted
-    version: "2.7.10"
+    version: "2.7.11"
   gg_process:
     dependency: "direct main"
     description:
@@ -411,10 +411,10 @@ packages:
     dependency: "direct main"
     description:
       name: gg_publish
-      sha256: "77343fcb5d2cf2f2898681c8d23c7f9f06f555c91aa25b435c5be57799aba63f"
+      sha256: a254a6597b04bd11f970e7f7582f09725abbf874c0c1b4b03ddc958e12eb484c
       url: "https://pub.dev"
     source: hosted
-    version: "4.10.4"
+    version: "4.11.0"
   gg_status_printer:
     dependency: "direct main"
     description:
@@ -427,17 +427,17 @@ packages:
     dependency: transitive
     description:
       name: gg_test
-      sha256: c93590b793d5df7a201a2ed0eaab761493e8e9a2dd0c4aa8f2e909df8f02efb8
+      sha256: "54ef291561f0131c106851a1340d66c11801a66ecb589026a7996001513ac480"
       url: "https://pub.dev"
     source: hosted
-    version: "3.5.0"
+    version: "3.5.1"
   gg_version:
     dependency: "direct main"
     description:
       path: "../gg_version"
       relative: true
     source: path
-    version: "5.7.3"
+    version: "5.7.4"
   glob:
     dependency: transitive
     description:
