@@ -19,6 +19,7 @@ import 'package:gg_lang/gg_lang.dart';
 import 'package:gg_one_do_publish/src/commands/can/can_publish.dart';
 import 'package:gg_one_do_publish/src/tools/add_git_only_version_tag.dart';
 import 'package:gg_one_do_publish/src/tools/add_typescript_version_tag.dart';
+import 'package:gg_one_do_publish/src/tools/npm_prepublish.dart';
 import 'package:gg_one_do_publish/src/tools/workspace_folder_guard.dart';
 import 'package:gg_process/gg_process.dart';
 import 'package:gg_publish/gg_publish.dart';
@@ -48,6 +49,14 @@ typedef RunExclusively = Future<void> Function(Future<void> Function() body);
 /// A caller that publishes several packages at the same time passes a
 /// function that lets one upload through at a time.
 const String uploadExclusivelyOption = 'uploadExclusively';
+
+/// The option of `exec` that holds a [RunExclusively] for the checks the
+/// publish runs itself — the tests and the build before an npm upload, see
+/// [NpmPrepublish]. Without it they start right away.
+///
+/// A caller that publishes several packages at the same time passes a
+/// function that lets as many of them through as the machine takes.
+const String runChecksOption = 'runChecks';
 
 /// Publishes the current directory.
 ///
@@ -130,6 +139,7 @@ class DoPublish extends DirCommand<void> {
     SyncHybridVersions? syncHybridVersions,
     DoUpgradeDeps? upgradeDeps,
     MainBranch? mainBranch,
+    NpmPrepublish? npmPrepublish,
     // coverage:ignore-start
   }) : _canPublish = canPublish ?? CanPublish(ggLog: ggLog),
        _publishToPubDev = publish ?? Publish(ggLog: ggLog),
@@ -173,7 +183,8 @@ class DoPublish extends DirCommand<void> {
        _syncHybridVersions =
            syncHybridVersions ?? SyncHybridVersions(ggLog: ggLog),
        _upgradeDeps = upgradeDeps ?? DoUpgradeDeps(ggLog: ggLog),
-       _mainBranch = mainBranch ?? MainBranch(ggLog: ggLog) {
+       _mainBranch = mainBranch ?? MainBranch(ggLog: ggLog),
+       _npmPrepublish = npmPrepublish ?? NpmPrepublish(ggLog: ggLog) {
     // coverage:ignore-end
     _addArgs();
   }
@@ -219,6 +230,7 @@ class DoPublish extends DirCommand<void> {
     pana: options[panaOption] as bool?,
     waitUntilPublished: options[waitUntilPublishedOption] as bool?,
     uploadExclusively: options[uploadExclusivelyOption] as RunExclusively?,
+    runChecks: options[runChecksOption] as RunExclusively?,
   );
 
   @override
@@ -239,6 +251,7 @@ class DoPublish extends DirCommand<void> {
     bool? pana,
     bool? waitUntilPublished,
     RunExclusively? uploadExclusively,
+    RunExclusively? runChecks,
   }) async {
     final isVerbose = verbose ?? _verboseFromArgs;
     var usePana = pana ?? _panaFromArgs;
@@ -834,6 +847,21 @@ class DoPublish extends DirCommand<void> {
             ggLog: ggLog,
           );
 
+          // npm would run the package's publish scripts — the build, the
+          // tests in its prebuild — inside the upload, while it holds the
+          // terminal. Run here, they wait only for a free check slot, see
+          // [runChecksOption], and the tests run only where the checks have
+          // not passed for this state.
+          final ignoreNpmScripts =
+              open.contains(PublishTarget.npm) &&
+              _npmPrepublish.appliesTo(directory);
+          if (ignoreNpmScripts) {
+            final check = runChecks ?? (body) => body();
+            await check(
+              () => _npmPrepublish.run(directory: directory, ggLog: ggLog),
+            );
+          }
+
           // The caller may make the upload wait for its turn, see
           // [uploadExclusivelyOption].
           final upload = uploadExclusively ?? (body) => body();
@@ -843,6 +871,7 @@ class DoPublish extends DirCommand<void> {
               ggLog: ggLog,
               askBeforePublishing: askBeforePublishing,
               targets: open,
+              ignoreNpmScripts: ignoreNpmScripts,
               // Awaited between the uploads, so a registry that already
               // accepted the version is on disk before the next one can
               // fail.
@@ -958,6 +987,9 @@ class DoPublish extends DirCommand<void> {
   /// the push, the checkout and the tag land on the branch the merge
   /// targeted.
   final MainBranch _mainBranch;
+
+  /// Runs the build and the tests before an npm upload.
+  final NpmPrepublish _npmPrepublish;
 
   /// The pre-resolved version increment and release channel of the run in
   /// a directory; always set before the steps of that run start.
@@ -1129,6 +1161,7 @@ class DoPublish extends DirCommand<void> {
     required GgLog ggLog,
     required bool? askBeforePublishing,
     required Set<PublishTarget> targets,
+    required bool ignoreNpmScripts,
     required Future<void> Function(PublishTarget target) onPublished,
   }) async {
     final shouldAskBeforePublishing = await _shouldAskBeforePublishing(
@@ -1143,6 +1176,7 @@ class DoPublish extends DirCommand<void> {
       askBeforePublishing: shouldAskBeforePublishing,
       targets: targets,
       onPublished: onPublished,
+      ignoreNpmScripts: ignoreNpmScripts,
     );
   }
 
