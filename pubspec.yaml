@@ -15,10 +15,10 @@ dependencies:
   gg_git: ^4.9.0
   gg_lang: ^0.9.0
   gg_log: ^1.2.0
-  gg_merge: ^3.10.1
+  gg_merge: ^3.11.0
   gg_one_commit: ^2.13.0
   gg_one_core: ^2.22.0
-  gg_one_merge: ^2.7.11
+  gg_one_merge: ^2.8.0
   gg_process: ^1.5.0
   gg_publish: ^4.11.0
   gg_status_printer: ^1.6.4
