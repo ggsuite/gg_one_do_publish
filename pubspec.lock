@@ -364,10 +364,9 @@ packages:
   gg_merge:
     dependency: "direct main"
     description:
-      name: gg_merge
-      sha256: "2998f73d89dda0252025198985e8570b4b5b88163f4041b481dbf8ecf1f35034"
-      url: "https://pub.dev"
-    source: hosted
+      path: "../gg_merge"
+      relative: true
+    source: path
     version: "3.10.1"
   gg_one_commit:
     dependency: "direct main"
@@ -388,10 +387,9 @@ packages:
   gg_one_merge:
     dependency: "direct main"
     description:
-      name: gg_one_merge
-      sha256: "5e0bcadc31aa9685015b3eb9a8c5bb753a159505234933095f1faca19f0a3d88"
-      url: "https://pub.dev"
-    source: hosted
+      path: "../gg_one_merge"
+      relative: true
+    source: path
     version: "2.7.11"
   gg_process:
     dependency: "direct main"
