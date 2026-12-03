@@ -2,12 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Add the blog post of the change
+
 ### Changed
 
 - Let DoPublish report pull requests to merge by hand
-
-DoPublish takes an onManualMerge callback and hands it to the merge
-mergeFlow getter
 
 ## 2.15.0 - 2026-12-02
 
