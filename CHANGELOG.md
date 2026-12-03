@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.16.0 - 2026-12-03
+
+### Added
+
+- Add the blog post of the change
+
+### Changed
+
+- Let DoPublish report pull requests to merge by hand
+
 ## 2.15.0 - 2026-12-02
 
 ## 2.14.0 - 2026-12-02

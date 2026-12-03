@@ -365,10 +365,10 @@ packages:
     dependency: "direct main"
     description:
       name: gg_merge
-      sha256: "2998f73d89dda0252025198985e8570b4b5b88163f4041b481dbf8ecf1f35034"
+      sha256: "24bfc241d403cac4e0165b65197192b3ac51e30a3b7d26a023874fe945431660"
       url: "https://pub.dev"
     source: hosted
-    version: "3.10.1"
+    version: "3.11.0"
   gg_one_commit:
     dependency: "direct main"
     description:
@@ -389,10 +389,10 @@ packages:
     dependency: "direct main"
     description:
       name: gg_one_merge
-      sha256: "5e0bcadc31aa9685015b3eb9a8c5bb753a159505234933095f1faca19f0a3d88"
+      sha256: e560cbc1f79b5bb2e63fd7fc50da77e0c84e4b2ee4d4accd25fea5db29b9b9c5
       url: "https://pub.dev"
     source: hosted
-    version: "2.7.11"
+    version: "2.8.0"
   gg_process:
     dependency: "direct main"
     description:

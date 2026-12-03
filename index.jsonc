@@ -26,12 +26,12 @@
     "uses": {
       "gg_one_core": "GgState, GgSystemCommit, PublishState (mergedHead), publish config, GgRc; Checks.tests, Build.runBuildScript, RepoLock for NpmPrepublish",
       "gg_one_commit": "CanCommit (passedForCurrentState), DidCommit, DoPush, DoUpgradeDeps",
-      "gg_one_merge": "merge into the default branch; isLockFile for the release merge guard",
+      "gg_one_merge": "MergeFlow: merge into the default branch, gets onManualMerge; isLockFile for the release merge guard",
       "gg_publish": "registry upload (ignoreNpmScripts), WaitUntilPublished",
       "gg_changelog": "CHANGELOG release section",
       "gg_version": "version bump",
       "gg_git": "git state and tags",
-      "gg_merge": "pull request merge",
+      "gg_merge": "pull request merge; OnManualMerge type",
       "gg_lang": "project type, publishLifecycleOnlyTestsAndBuilds, runCommandWithoutHooks",
       "gg_process": "GgProcessWrapper",
       "gg_args": "command base",
@@ -44,6 +44,7 @@
     "usedBy": {
       "gg_one": "registers do publish",
       "gg_multi_do_publish": "publishes each ticket repo",
+      "gg_multi_maintain": "DoPublish(mergeOnly, onManualMerge) per maintained repo",
     },
   },
 }

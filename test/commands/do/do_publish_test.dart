@@ -6172,6 +6172,16 @@ void main() {
       });
     });
 
+    test('hands onManualMerge to the merge flow it creates', () {
+      void onManualMerge(gg_merge.ManualMerge merge) {}
+      final publish = DoPublish(ggLog: (_) {}, onManualMerge: onManualMerge);
+      expect(
+        publish.mergeFlow.doMerge.mergeGit.onManualMerge,
+        same(onManualMerge),
+      );
+      expect(publish.mergeFlow.waitForMerge.onManualMerge, same(onManualMerge));
+    });
+
     test('should have a code coverage of 100%', () {
       expect(
         DoPublish(

@@ -148,6 +148,7 @@ class DoPublish extends DirCommand<void> {
     MainBranch? mainBranch,
     ReleaseMergeGuard? releaseMergeGuard,
     NpmPrepublish? npmPrepublish,
+    gg_merge.OnManualMerge? onManualMerge,
     // coverage:ignore-start
   }) : _canPublish = canPublish ?? CanPublish(ggLog: ggLog),
        _publishToPubDev = publish ?? Publish(ggLog: ggLog),
@@ -177,7 +178,10 @@ class DoPublish extends DirCommand<void> {
        _releaseChangelog = release ?? changelog.Release(ggLog: ggLog),
        _hasVersion = hasVersion ?? changelog.HasVersion(ggLog: ggLog),
        _publishTo = publishTo ?? PublishTo(ggLog: ggLog),
-       _mergeFlow = mergeFlow ?? MergeFlow(ggLog: ggLog),
+       // onManualMerge learns about a pull request of the merge that does
+       // not merge on its own; a given mergeFlow brings its own.
+       _mergeFlow =
+           mergeFlow ?? MergeFlow(ggLog: ggLog, onManualMerge: onManualMerge),
        _processWrapper = processWrapper,
        _localBranch = localBranch ?? LocalBranch(ggLog: ggLog),
        _confirmDeleteFeatureBranch =
@@ -1041,6 +1045,9 @@ class DoPublish extends DirCommand<void> {
   final changelog.HasVersion _hasVersion;
   final PublishTo _publishTo;
   final MergeFlow _mergeFlow;
+
+  /// The [MergeFlow] that merges into the default branch.
+  MergeFlow get mergeFlow => _mergeFlow;
   PublishedVersion? _publishedVersion;
   final GgProcessWrapper _processWrapper;
   final GitRetry _gitRetry;
