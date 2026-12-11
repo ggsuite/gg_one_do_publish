@@ -425,13 +425,12 @@ packages:
     source: hosted
     version: "1.6.4"
   gg_test:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      name: gg_test
-      sha256: "54ef291561f0131c106851a1340d66c11801a66ecb589026a7996001513ac480"
-      url: "https://pub.dev"
-    source: hosted
-    version: "3.5.1"
+      path: "../gg_test"
+      relative: true
+    source: path
+    version: "3.5.2"
   gg_version:
     dependency: "direct main"
     description:

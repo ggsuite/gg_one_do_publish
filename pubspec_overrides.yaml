@@ -6,3 +6,5 @@
 dependency_overrides:
   gg_one_core:
     path: ../gg_one_core
+  gg_test:
+    path: ../gg_test
