@@ -64,6 +64,16 @@ const String uploadExclusivelyOption = 'uploadExclusively';
 /// function that lets as many of them through as the machine takes.
 const String runChecksOption = 'runChecks';
 
+/// The option of `exec` with which a caller says that the tests passed for
+/// the content this publish releases — apart from what the release itself
+/// changes: the version bump, the changelog, and the references the caller
+/// pointed at the registry.
+///
+/// Without it the publish asks the recorded checks itself, before it bumps
+/// the version. Either way the tests do not run a second time before an npm
+/// upload, see [NpmPrepublish].
+const String testsPassedOption = 'testsPassed';
+
 /// Publishes the current directory.
 ///
 /// The release order is: merge FIRST, upload SECOND. After the version bump
@@ -247,6 +257,7 @@ class DoPublish extends DirCommand<void> {
     waitUntilPublished: options[waitUntilPublishedOption] as bool?,
     uploadExclusively: options[uploadExclusivelyOption] as RunExclusively?,
     runChecks: options[runChecksOption] as RunExclusively?,
+    testsPassed: options[testsPassedOption] as bool?,
   );
 
   @override
@@ -268,6 +279,7 @@ class DoPublish extends DirCommand<void> {
     bool? waitUntilPublished,
     RunExclusively? uploadExclusively,
     RunExclusively? runChecks,
+    bool? testsPassed,
   }) async {
     final isVerbose = verbose ?? _verboseFromArgs;
     var usePana = pana ?? _panaFromArgs;
@@ -681,6 +693,24 @@ class DoPublish extends DirCommand<void> {
       );
     }
 
+    // Whether the tests passed for what this publish releases. Asked here,
+    // before the release changes the state — the version bump, the
+    // changelog —, because the checks recorded their success for the state
+    // before it. Asked after it, the answer is always no, and the tests ran
+    // a second time before every npm upload, after the merge, while every
+    // repo released after this one waited. A resumed run cannot ask any
+    // more: its version may be bumped already.
+    var testsPassedForRelease = testsPassed ?? false;
+    if (!testsPassedForRelease &&
+        !resuming &&
+        !isMergeOnly &&
+        _npmPrepublish.appliesTo(directory)) {
+      testsPassedForRelease = await _npmPrepublish.testsPassed(
+        directory: directory,
+        ggLog: <String>[].add,
+      );
+    }
+
     // The final merge goes through an auto-merge pull request by default
     // (--pr): the PR is created with automerge, the publish waits until the
     // provider merged it, then continues. --no-pr restores the local merge
@@ -930,7 +960,11 @@ class DoPublish extends DirCommand<void> {
           if (ignoreNpmScripts) {
             final check = runChecks ?? _runNow;
             await check(
-              () => _npmPrepublish.run(directory: directory, ggLog: ggLog),
+              () => _npmPrepublish.run(
+                directory: directory,
+                ggLog: ggLog,
+                testsPassedBefore: testsPassedForRelease,
+              ),
             );
           }
 

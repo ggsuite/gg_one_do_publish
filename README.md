@@ -20,8 +20,12 @@ builds, and the build's `prebuild` runs the whole test suite once more —
 although the checks passed for this very state. When those scripts only
 build and test (`publishLifecycleOnlyTestsAndBuilds` of gg_lang), gg runs
 them itself before the upload: the tests only where the checks have not
-passed for the uploaded state (a repository that switches its commit
+passed for the released content (a repository that switches its commit
 checks off always tests), then the build without its `prebuild`. The
+publish asks the checks before it bumps the version — asked afterwards,
+the bump would always make them say no — and a caller that changed the
+state itself, such as `gg multi do publish` with its references, says so
+with the `testsPassed` option. The
 upload then passes `--ignore-scripts`. Any other publish script — a
 `prepack`, a `prepare`, a `postbuild` — keeps npm's own lifecycle. So do
 npm and yarn as package managers: only pnpm leaves out just the hooks of

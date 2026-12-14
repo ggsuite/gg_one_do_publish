@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.17.0 - 2026-12-14
+
+### Added
+
+- Add the blog post of the ticket
+
+### Changed
+
+- Ask the checks before the version bump
+
 ## 2.16.0 - 2026-12-03
 
 ### Added
