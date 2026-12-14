@@ -380,10 +380,11 @@ packages:
   gg_one_core:
     dependency: "direct main"
     description:
-      path: "../gg_one_core"
-      relative: true
-    source: path
-    version: "2.22.1"
+      name: gg_one_core
+      sha256: "9b732ada065e5e7baf1bacb77fc8bd4bae085e54e327c30a652ef0181d136be4"
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.23.0"
   gg_one_merge:
     dependency: "direct main"
     description:
@@ -425,12 +426,13 @@ packages:
     source: hosted
     version: "1.6.4"
   gg_test:
-    dependency: "direct overridden"
+    dependency: transitive
     description:
-      path: "../gg_test"
-      relative: true
-    source: path
-    version: "3.5.2"
+      name: gg_test
+      sha256: fd678b3c869809c287091915e97217b739ce598ffc5f04bed5f063a821695be7
+      url: "https://pub.dev"
+    source: hosted
+    version: "3.6.0"
   gg_version:
     dependency: "direct main"
     description:
