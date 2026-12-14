@@ -301,10 +301,10 @@ packages:
     dependency: "direct main"
     description:
       name: gg_git
-      sha256: a0b163eb9d52e3a4942114c5fde840dacaa4f2eabab5c94b9d1c8ee568f7d3c7
+      sha256: a19a47bca1431ef36c0c238d3272e170ab6e2bcc5f788ad0f495eaf2192c996d
       url: "https://pub.dev"
     source: hosted
-    version: "4.10.0"
+    version: "4.10.1"
   gg_hash:
     dependency: transitive
     description:
@@ -383,7 +383,7 @@ packages:
       path: "../gg_one_core"
       relative: true
     source: path
-    version: "2.22.0"
+    version: "2.22.1"
   gg_one_merge:
     dependency: "direct main"
     description:
