@@ -118,6 +118,21 @@ void main() {
       });
     });
 
+    group('testsPassed', () {
+      test('asks the checks for the current state', () async {
+        checksPassed(true);
+        expect(
+          await prepublish.testsPassed(directory: tmp, ggLog: ggLog),
+          isTrue,
+        );
+        checksPassed(false);
+        expect(
+          await prepublish.testsPassed(directory: tmp, ggLog: ggLog),
+          isFalse,
+        );
+      });
+    });
+
     group('run', () {
       test('builds without testing again when the checks passed', () async {
         writePackage();
@@ -127,6 +142,28 @@ void main() {
 
         expect(steps, ['build']);
         expect(messages, ['✓ The tests passed for this state already']);
+      });
+
+      test('builds without asking the checks when the tests passed before '
+          'the version bump', () async {
+        writePackage();
+
+        await prepublish.run(
+          directory: tmp,
+          ggLog: ggLog,
+          testsPassedBefore: true,
+        );
+
+        expect(steps, ['build']);
+        expect(messages, [
+          '✓ The tests passed for the released content already',
+        ]);
+        verifyNever(
+          () => canCommit.passedForCurrentState(
+            directory: any(named: 'directory'),
+            ggLog: any(named: 'ggLog'),
+          ),
+        );
       });
 
       test('tests, then builds, when the checks did not pass', () async {

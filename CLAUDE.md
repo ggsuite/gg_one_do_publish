@@ -100,6 +100,7 @@ All commands extend `DirCommand<T>` from `gg_args`. The primary logic lives in `
 - Each implementation file must have a corresponding `_test.dart` in the mirrored path under `test/`.
 - Mock classes are defined at the bottom of the **same file** as the class they mock, using `mocktail` and extending `MockDirCommand<T>`.
 - Tests use `gg_git_test_helpers` (including the cached repo helpers) and `gg_capture_print`.
+- The tests of `DoPublish` start dozens of git processes each. They live in `test/commands/do/do_publish_suite.dart` and are split by `DoPublishPart` into `do_publish_test.dart` and `do_publish.<part>_test.dart`, which run side by side (about 50 s instead of 170 s); gg_test counts every part for `do_publish.dart`. A new group goes into the part whose topic fits, registered with `groupIn`/`testIn`; keep the parts about equally long.
 
 ### Hybrid packages
 

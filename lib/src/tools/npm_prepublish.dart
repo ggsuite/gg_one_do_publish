@@ -59,30 +59,46 @@ class NpmPrepublish {
           null;
 
   // ...........................................................................
+  /// Whether the checks — the tests among them — passed for the current
+  /// state of [directory].
+  ///
+  /// A publish asks this before it bumps the version: the bump changes the
+  /// state, so asked after it, the answer would be no for content the tests
+  /// passed for.
+  Future<bool> testsPassed({
+    required Directory directory,
+    required GgLog ggLog,
+  }) => _canCommit.passedForCurrentState(directory: directory, ggLog: ggLog);
+
+  // ...........................................................................
   /// Builds the package in [directory] without the build's `prebuild`, after
-  /// running the tests that `prebuild` would run — unless the checks passed
-  /// for the current state. Call it only where [appliesTo] is true.
+  /// running the tests that `prebuild` would run — unless they passed
+  /// already: [testsPassedBefore] says they did for the content before the
+  /// version bump, else the checks must have passed for the current state.
+  /// Call it only where [appliesTo] is true.
   ///
   /// Like the checks, it works in the repository only while no other gg run
   /// does: both write the build output.
-  Future<void> run({required Directory directory, required GgLog ggLog}) =>
-      _repoLock.use(
-        directory: directory,
-        ggLog: ggLog,
-        body: (_) async {
-          if (hasNpmScript(directory, buildPreScript)) {
-            if (await _canCommit.passedForCurrentState(
-              directory: directory,
-              ggLog: ggLog,
-            )) {
-              ggLog(cDetail('✓ The tests passed for this state already'));
-            } else {
-              await _tests.exec(directory: directory, ggLog: ggLog);
-            }
-          }
-          await _build.runBuildScript(directory: directory, ggLog: ggLog);
-        },
-      );
+  Future<void> run({
+    required Directory directory,
+    required GgLog ggLog,
+    bool testsPassedBefore = false,
+  }) => _repoLock.use(
+    directory: directory,
+    ggLog: ggLog,
+    body: (_) async {
+      if (hasNpmScript(directory, buildPreScript)) {
+        if (testsPassedBefore) {
+          ggLog(cDetail('✓ The tests passed for the released content already'));
+        } else if (await testsPassed(directory: directory, ggLog: ggLog)) {
+          ggLog(cDetail('✓ The tests passed for this state already'));
+        } else {
+          await _tests.exec(directory: directory, ggLog: ggLog);
+        }
+      }
+      await _build.runBuildScript(directory: directory, ggLog: ggLog);
+    },
+  );
 
   // ######################
   // Private

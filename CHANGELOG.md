@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Ask the checks before the version bump
+
+An npm upload no longer runs the tests a second time after the merge: whether they passed is asked before the version bump changes the state
+A caller can say with the testsPassed option that the tests passed for the released content
+Split the DoPublish tests into parts that run side by side: 48 s instead of 171 s
+
 ## 2.16.0 - 2026-12-03
 
 ### Added
